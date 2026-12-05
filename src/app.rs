@@ -1,0 +1,198 @@
+//! Everything the screen shows, updated from the background workers' messages.
+
+use std::collections::VecDeque;
+
+use chrono::{DateTime, Utc};
+use ratatui::widgets::TableState;
+
+use crate::cf::{Cloud, LogEvent};
+use crate::config::{
+    CHECKS, D1_ROWS_READ_PER_DAY, D1_ROWS_WRITTEN_PER_DAY, ENVS, SLOW_MS, WORKER_REQUESTS_PER_DAY,
+};
+use crate::health::Probe;
+
+pub const HISTORY: usize = 60;
+
+pub enum Msg {
+    Health(usize, Vec<Probe>),
+    Cloud(Box<Cloud>),
+    Logs(usize, Result<Vec<LogEvent>, String>),
+    /// A worker started (true) or finished (false) a round, for the spinner.
+    Busy(bool),
+    /// No usable token or account: the Cloudflare panels explain instead.
+    NoCloud(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Overview,
+    Logs,
+}
+
+#[derive(Default)]
+pub struct Check {
+    pub last: Option<Probe>,
+    pub history: VecDeque<u64>,
+    pub passed: u32,
+    pub total: u32,
+}
+
+pub struct App {
+    pub tab: Tab,
+    pub env: usize,
+    pub help: bool,
+    pub tick: u64,
+    pub busy: i32,
+    pub checks: [Vec<Check>; 2],
+    pub checked_at: [Option<DateTime<Utc>>; 2],
+    pub cloud: Option<Cloud>,
+    pub cloud_at: Option<DateTime<Utc>>,
+    pub no_cloud: Option<String>,
+    pub logs: [Option<Result<Vec<LogEvent>, String>>; 2],
+    pub errors_only: bool,
+    pub log_table: TableState,
+    pub quit: bool,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let checks = || CHECKS.iter().map(|_| Check::default()).collect();
+        App {
+            tab: Tab::Overview,
+            env: 0,
+            help: false,
+            tick: 0,
+            busy: 0,
+            checks: [checks(), checks()],
+            checked_at: [None, None],
+            cloud: None,
+            cloud_at: None,
+            no_cloud: None,
+            logs: [None, None],
+            errors_only: false,
+            log_table: TableState::new().with_selected(Some(0)),
+            quit: false,
+        }
+    }
+
+    pub fn update(&mut self, msg: Msg) {
+        match msg {
+            Msg::Health(env, probes) => {
+                for (check, probe) in self.checks[env].iter_mut().zip(probes) {
+                    check.total += 1;
+                    if probe.ok() {
+                        check.passed += 1;
+                    }
+                    if check.history.len() == HISTORY {
+                        check.history.pop_front();
+                    }
+                    // A failed probe shows as a gap of zero in the latency line.
+                    check
+                        .history
+                        .push_back(probe.result.as_ref().map(|&(_, ms)| ms).unwrap_or(0));
+                    check.last = Some(probe);
+                }
+                self.checked_at[env] = Some(Utc::now());
+            }
+            Msg::Cloud(cloud) => {
+                self.cloud = Some(*cloud);
+                self.cloud_at = Some(Utc::now());
+            }
+            Msg::Logs(env, logs) => self.logs[env] = Some(logs),
+            Msg::Busy(true) => self.busy += 1,
+            Msg::Busy(false) => self.busy = (self.busy - 1).max(0),
+            Msg::NoCloud(why) => self.no_cloud = Some(why),
+        }
+    }
+
+    pub fn env_name(&self) -> &'static str {
+        ENVS[self.env].name
+    }
+
+    /// Events of the selected environment after the level filter.
+    pub fn visible_logs(&self) -> Vec<&LogEvent> {
+        match &self.logs[self.env] {
+            Some(Ok(events)) => events
+                .iter()
+                .filter(|e| !self.errors_only || is_error(e))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn move_selection(&mut self, by: isize) {
+        let count = self.visible_logs().len();
+        if count == 0 {
+            return;
+        }
+        let current = self.log_table.selected().unwrap_or(0) as isize;
+        self.log_table
+            .select(Some((current + by).clamp(0, count as isize - 1) as usize));
+    }
+
+    /// 0–100 from what is wrong right now, with the reasons. Production weighs more than staging.
+    pub fn health(&self) -> (u8, Vec<String>) {
+        let mut score: i32 = 100;
+        let mut reasons = Vec::new();
+        for (env, checks) in self.checks.iter().enumerate() {
+            let weight = if env == 0 { 1 } else { 4 };
+            for (check, &(label, _, _)) in checks.iter().zip(CHECKS) {
+                let Some(probe) = &check.last else { continue };
+                if !probe.ok() {
+                    score -= 20 / weight;
+                    reasons.push(format!("{} {label} failing", ENVS[env].name));
+                } else if matches!(probe.result, Ok((_, ms)) if ms > SLOW_MS) {
+                    score -= 4 / weight;
+                    reasons.push(format!("{} {label} slow", ENVS[env].name));
+                }
+            }
+        }
+        if let Some(cloud) = &self.cloud {
+            let prod = &cloud.envs[0];
+            let rate = if prod.requests > 0.0 {
+                prod.errors / prod.requests
+            } else {
+                0.0
+            };
+            if rate > 0.05 {
+                score -= 20;
+                reasons.push(format!("{:.1}% errors", rate * 100.0));
+            } else if rate > 0.01 {
+                score -= 10;
+                reasons.push(format!("{:.1}% errors", rate * 100.0));
+            }
+            let quota = [
+                (
+                    cloud.account_requests_today / WORKER_REQUESTS_PER_DAY,
+                    "requests",
+                ),
+                (
+                    prod.d1
+                        .as_ref()
+                        .map_or(0.0, |d| d.rows_read_today / D1_ROWS_READ_PER_DAY),
+                    "D1 reads",
+                ),
+                (
+                    prod.d1
+                        .as_ref()
+                        .map_or(0.0, |d| d.rows_written_today / D1_ROWS_WRITTEN_PER_DAY),
+                    "D1 writes",
+                ),
+            ];
+            for (used, what) in quota {
+                if used > 0.8 {
+                    score -= 10;
+                    reasons.push(format!("{what} at {:.0}% of the daily limit", used * 100.0));
+                }
+            }
+        }
+        (score.clamp(0, 100) as u8, reasons)
+    }
+}
+
+pub fn is_error(event: &LogEvent) -> bool {
+    matches!(event.level.as_str(), "error" | "fatal")
+        || event.raw["$workers"]["outcome"]
+            .as_str()
+            .is_some_and(|o| o != "ok")
+}

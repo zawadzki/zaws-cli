@@ -1,0 +1,45 @@
+# zaws
+
+A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
+
+- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt` and a missing page (expects 404) every 30 s, with a latency history per page.
+- **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 against the 10 ms free-plan limit, and the latest deployment.
+- **Free plan**: today's Worker requests (whole account), D1 rows read and written, and D1 storage against the free limits.
+- **Logs**: the last 24 hours of Workers Logs, newest first, with the full event below. `f` shows errors only.
+- A health score from 0 to 100, and a small cloud whose weather follows it.
+
+Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. Staging's address comes from the account's workers.dev subdomain.
+
+## Run
+
+```sh
+cargo run --release          # or: cargo install --path . && zaws
+```
+
+Without a token, only the page probes for production run. Press `?` in the app for keys and setup.
+
+## Cloudflare token
+
+Create an API token (**My Profile → API Tokens → Create Token → Custom token**) for the account with:
+
+| Permission | For |
+| --- | --- |
+| Account · Account Analytics · Read | traffic, CPU, D1 usage |
+| Account · Workers Scripts · Read | deployments, workers.dev subdomain |
+| Account · D1 · Read | database size and tables |
+| Account · Workers Observability · Edit | logs. Cloudflare requires Edit even to read them. |
+
+Keep it in the macOS Keychain, where the app looks for it:
+
+```sh
+security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
+```
+
+`CLOUDFLARE_API_TOKEN` in the environment takes precedence. Set `CLOUDFLARE_ACCOUNT_ID` only if the token can see several accounts.
+
+## Test
+
+```sh
+cargo test                      # renders both tabs with sample data and checks the health score
+cargo test -- --ignored         # also probes the live site
+```

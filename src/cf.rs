@@ -1,0 +1,371 @@
+//! Cloudflare REST and GraphQL calls. Every call is read-only.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Duration as Span, Timelike, Utc};
+use serde_json::{Value, json};
+
+use crate::config::ENVS;
+
+const API: &str = "https://api.cloudflare.com/client/v4";
+
+pub struct Client {
+    agent: ureq::Agent,
+    token: String,
+    pub account: String,
+}
+
+#[derive(Clone, Default)]
+pub struct Deploy {
+    pub when: Option<DateTime<Utc>>,
+    pub source: String,
+    pub version: String,
+}
+
+#[derive(Clone, Default)]
+pub struct D1 {
+    pub size_bytes: f64,
+    pub tables: u64,
+    pub rows_read_today: f64,
+    pub rows_written_today: f64,
+}
+
+#[derive(Clone, Default)]
+pub struct EnvStats {
+    /// Requests and errors per hour, oldest first, 24 entries ending with the current hour.
+    pub hourly: Vec<(f64, f64)>,
+    pub requests: f64,
+    pub errors: f64,
+    pub requests_today: f64,
+    pub cpu_p50_ms: f64,
+    pub cpu_p99_ms: f64,
+    pub deploy: Option<Deploy>,
+    pub d1: Option<D1>,
+}
+
+#[derive(Clone, Default)]
+pub struct Cloud {
+    pub envs: [EnvStats; 2],
+    /// Free-plan request limits count the whole account, not one Worker.
+    pub account_requests_today: f64,
+    pub subdomain: Option<String>,
+    /// Parts that failed, shown in place of their panel. One failing call does not hide the rest.
+    pub problems: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct LogEvent {
+    pub time: Option<DateTime<Utc>>,
+    pub level: String,
+    pub trigger: String,
+    pub message: String,
+    pub raw: Value,
+}
+
+impl Client {
+    pub fn new(token: String, account: Option<String>) -> Result<Self> {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .user_agent("zaws-cloudflare-cli")
+            .build();
+        let mut client = Client {
+            agent: config.into(),
+            token,
+            account: account.unwrap_or_default(),
+        };
+        if client.account.is_empty() {
+            let accounts = client.get("/accounts")?;
+            let list = accounts.as_array().context("no account list")?;
+            match list.as_slice() {
+                [one] => client.account = one["id"].as_str().unwrap_or_default().to_owned(),
+                [] => bail!("The token sees no account."),
+                _ => bail!("The token sees several accounts; set CLOUDFLARE_ACCOUNT_ID."),
+            }
+        }
+        Ok(client)
+    }
+
+    fn unwrap(path: &str, body: Value) -> Result<Value> {
+        if body["success"].as_bool() == Some(true) {
+            return Ok(body["result"].clone());
+        }
+        let message = body["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("request failed");
+        Err(anyhow!("{path}: {message}"))
+    }
+
+    fn get(&self, path: &str) -> Result<Value> {
+        let mut response = self
+            .agent
+            .get(format!("{API}{path}"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()?;
+        Self::unwrap(path, response.body_mut().read_json()?)
+    }
+
+    fn post(&self, path: &str, body: Value) -> Result<Value> {
+        let mut response = self
+            .agent
+            .post(format!("{API}{path}"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(body)?;
+        Self::unwrap(path, response.body_mut().read_json()?)
+    }
+
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        let mut response = self
+            .agent
+            .post(format!("{API}/graphql"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(json!({ "query": query, "variables": variables }))?;
+        let body: Value = response.body_mut().read_json()?;
+        if let Some(message) = body["errors"][0]["message"].as_str() {
+            bail!("analytics: {message}");
+        }
+        Ok(body["data"]["viewer"]["accounts"][0].clone())
+    }
+
+    pub fn subdomain(&self) -> Result<String> {
+        let result = self.get(&format!("/accounts/{}/workers/subdomain", self.account))?;
+        result["subdomain"]
+            .as_str()
+            .map(str::to_owned)
+            .context("no workers.dev subdomain")
+    }
+
+    /// Everything on the dashboard except logs: traffic, CPU, quotas, D1 and the last deploy.
+    pub fn cloud(&self) -> Cloud {
+        let mut cloud = Cloud::default();
+        let mut problems = Vec::new();
+
+        match self.subdomain() {
+            Ok(sub) => cloud.subdomain = Some(sub),
+            Err(err) => problems.push(format!("{err:#}")),
+        }
+        if let Err(err) = self.traffic(&mut cloud) {
+            problems.push(format!("{err:#}"));
+        }
+        for (i, env) in ENVS.iter().enumerate() {
+            match self.deploy(env.script) {
+                Ok(deploy) => cloud.envs[i].deploy = deploy,
+                Err(err) => problems.push(format!("{err:#}")),
+            }
+        }
+        if let Err(err) = self.d1(&mut cloud) {
+            problems.push(format!("{err:#}"));
+        }
+        cloud.problems = problems;
+        cloud
+    }
+
+    fn traffic(&self, cloud: &mut Cloud) -> Result<()> {
+        let now = Utc::now();
+        let hour = now
+            .with_minute(0)
+            .and_then(|t| t.with_second(0))
+            .and_then(|t| t.with_nanosecond(0))
+            .unwrap_or(now);
+        let start = hour - Span::hours(23);
+        let midnight = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let names: Vec<&str> = ENVS.iter().map(|env| env.script).collect();
+        let query = r#"
+          query ($account: string!, $names: [string!], $start: string!, $midnight: string!, $end: string!) {
+            viewer { accounts(filter: { accountTag: $account }) {
+              hourly: workersInvocationsAdaptive(limit: 10000, filter: { scriptName_in: $names, datetime_geq: $start, datetime_leq: $end }) {
+                sum { requests errors }
+                quantiles { cpuTimeP50 cpuTimeP99 }
+                dimensions { datetimeHour scriptName }
+              }
+              today: workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: $midnight, datetime_leq: $end }) {
+                sum { requests }
+                dimensions { scriptName }
+              }
+            } }
+          }"#;
+        let data = self.graphql(
+            query,
+            json!({ "account": self.account, "names": names, "start": start.to_rfc3339(), "midnight": midnight.to_rfc3339(), "end": now.to_rfc3339() }),
+        )?;
+
+        for (i, env) in ENVS.iter().enumerate() {
+            let stats = &mut cloud.envs[i];
+            stats.hourly = vec![(0.0, 0.0); 24];
+            let (mut cpu50, mut cpu99, mut weight) = (0.0, 0.0, 0.0);
+            for row in data["hourly"].as_array().into_iter().flatten() {
+                if row["dimensions"]["scriptName"] != env.script {
+                    continue;
+                }
+                let at = row["dimensions"]["datetimeHour"]
+                    .as_str()
+                    .and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+                let Some(slot) = at.map(|t| (t.with_timezone(&Utc) - start).num_hours()) else {
+                    continue;
+                };
+                let requests = row["sum"]["requests"].as_f64().unwrap_or(0.0);
+                let errors = row["sum"]["errors"].as_f64().unwrap_or(0.0);
+                if let Some(entry) = usize::try_from(slot)
+                    .ok()
+                    .and_then(|s| stats.hourly.get_mut(s))
+                {
+                    entry.0 += requests;
+                    entry.1 += errors;
+                }
+                stats.requests += requests;
+                stats.errors += errors;
+                // Hourly quantiles weighted by traffic: an estimate, not the exact 24-hour quantile.
+                // cpuTime is reported in microseconds.
+                cpu50 += row["quantiles"]["cpuTimeP50"].as_f64().unwrap_or(0.0) * requests;
+                cpu99 += row["quantiles"]["cpuTimeP99"].as_f64().unwrap_or(0.0) * requests;
+                weight += requests;
+            }
+            if weight > 0.0 {
+                stats.cpu_p50_ms = cpu50 / weight / 1000.0;
+                stats.cpu_p99_ms = cpu99 / weight / 1000.0;
+            }
+        }
+        for row in data["today"].as_array().into_iter().flatten() {
+            let requests = row["sum"]["requests"].as_f64().unwrap_or(0.0);
+            cloud.account_requests_today += requests;
+            if let Some(i) = ENVS
+                .iter()
+                .position(|env| row["dimensions"]["scriptName"] == env.script)
+            {
+                cloud.envs[i].requests_today += requests;
+            }
+        }
+        Ok(())
+    }
+
+    fn deploy(&self, script: &str) -> Result<Option<Deploy>> {
+        let result = self.get(&format!(
+            "/accounts/{}/workers/scripts/{script}/deployments",
+            self.account
+        ))?;
+        let Some(latest) = result["deployments"]
+            .as_array()
+            .and_then(|list| list.first())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Deploy {
+            when: latest["created_on"]
+                .as_str()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&Utc)),
+            source: latest["source"].as_str().unwrap_or("").to_owned(),
+            version: latest["versions"][0]["version_id"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(8)
+                .collect(),
+        }))
+    }
+
+    fn d1(&self, cloud: &mut Cloud) -> Result<()> {
+        let list = self.get(&format!(
+            "/accounts/{}/d1/database?per_page=100",
+            self.account
+        ))?;
+        let mut ids = Vec::new();
+        for (i, env) in ENVS.iter().enumerate() {
+            let Some(db) = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|db| db["name"] == env.script)
+            else {
+                continue;
+            };
+            cloud.envs[i].d1 = Some(D1 {
+                size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
+                tables: db["num_tables"].as_u64().unwrap_or(0),
+                ..D1::default()
+            });
+            ids.push((i, db["uuid"].as_str().unwrap_or("").to_owned()));
+        }
+        let query = r#"
+          query ($account: string!, $today: Date!) {
+            viewer { accounts(filter: { accountTag: $account }) {
+              d1AnalyticsAdaptiveGroups(limit: 100, filter: { date: $today }) {
+                sum { rowsRead rowsWritten }
+                dimensions { databaseId }
+              }
+            } }
+          }"#;
+        let data = self.graphql(
+            query,
+            json!({ "account": self.account, "today": Utc::now().date_naive().to_string() }),
+        )?;
+        for row in data["d1AnalyticsAdaptiveGroups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for (i, id) in &ids {
+                if row["dimensions"]["databaseId"] == id.as_str()
+                    && let Some(d1) = cloud.envs[*i].d1.as_mut()
+                {
+                    d1.rows_read_today += row["sum"]["rowsRead"].as_f64().unwrap_or(0.0);
+                    d1.rows_written_today += row["sum"]["rowsWritten"].as_f64().unwrap_or(0.0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest Workers Logs events of the last 24 hours. Cloudflare asks for the Workers
+    /// Observability Write permission even for this read-only query.
+    pub fn logs(&self, script: &str) -> Result<Vec<LogEvent>> {
+        let now = Utc::now().timestamp_millis();
+        let body = json!({
+            "queryId": "zaws-recent-events",
+            "dry": true,
+            "view": "events",
+            "limit": 200,
+            "timeframe": { "from": now - 24 * 3600 * 1000, "to": now },
+            "parameters": {
+                "filters": [{ "key": "$metadata.service", "operation": "eq", "type": "string", "value": script }],
+            },
+        });
+        let result = self.post(
+            &format!(
+                "/accounts/{}/workers/observability/telemetry/query",
+                self.account
+            ),
+            body,
+        )?;
+        let mut events: Vec<LogEvent> = result["events"]["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(LogEvent::from)
+            .collect();
+        events.sort_by_key(|e| std::cmp::Reverse(e.time));
+        Ok(events)
+    }
+}
+
+impl From<&Value> for LogEvent {
+    fn from(raw: &Value) -> Self {
+        let meta = &raw["$metadata"];
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let message = [&meta["error"], &meta["message"]]
+            .into_iter()
+            .map(text)
+            .find(|m| !m.is_empty())
+            .unwrap_or_else(|| text(&raw["$workers"]["outcome"]));
+        LogEvent {
+            time: raw["timestamp"]
+                .as_i64()
+                .and_then(DateTime::from_timestamp_millis),
+            level: text(&meta["level"]),
+            trigger: text(&meta["trigger"]),
+            message,
+            raw: raw.clone(),
+        }
+    }
+}

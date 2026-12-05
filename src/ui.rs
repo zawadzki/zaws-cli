@@ -4,11 +4,9 @@ use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Axis, BarChart, Block, BorderType, Cell, Chart, Clear, Dataset, GraphType, LineGauge,
-    Paragraph, Row, Sparkline, Table, Wrap,
+    Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, Paragraph, Row, Sparkline, Table, Wrap,
 };
 
 use crate::app::{App, Tab, is_error};
@@ -220,19 +218,24 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Line::from(muted(updated)).alignment(Alignment::Right), area);
 }
 
+/// The empty part of a bar: one step darker than panel borders.
+const TRACK: Color = Color::Rgb(49, 50, 68);
+
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    let [row_a, row_b, row_c] = Layout::vertical([
-        Constraint::Length(11),
+    let [top, _, mid, _, bottom] = Layout::vertical([
+        Constraint::Length(10),
+        Constraint::Length(1),
+        Constraint::Length(9),
+        Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(7),
     ])
-    .areas(area);
-    let [status, pages] =
-        Layout::horizontal([Constraint::Length(36), Constraint::Fill(1)]).areas(row_a);
-    let [traffic, worker] =
-        Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(row_b);
-    let [quotas, recent] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(row_c);
+    .areas(area.inner(ratatui::layout::Margin::new(1, 0)));
+    let columns = |area: Rect, left: Constraint, right: Constraint| -> [Rect; 2] {
+        Layout::horizontal([left, right]).spacing(3).areas(area)
+    };
+    let [status, pages] = columns(top, Constraint::Length(36), Constraint::Fill(1));
+    let [traffic, worker] = columns(mid, Constraint::Fill(1), Constraint::Fill(1));
+    let [quotas, recent] = columns(bottom, Constraint::Fill(1), Constraint::Fill(1));
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
     let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
@@ -242,10 +245,71 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     draw_recent(frame, app, recent);
 }
 
+/// A section in Mole's style: icon, title, an optional note, then a dotted rule; no box.
+/// Returns the area under the title.
+fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -> Rect {
+    let [head, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    let used = format!("{icon} {title} {note} ").chars().count();
+    let rule = "┈".repeat((head.width as usize).saturating_sub(used));
+    frame.render_widget(
+        Line::from(vec![
+            Span::styled(format!("{icon} "), Style::new().fg(MAUVE)),
+            Span::styled(title.to_owned(), Style::new().fg(MAUVE).bold()),
+            Span::raw(" "),
+            muted(note.to_owned()),
+            Span::raw(if note.is_empty() { "" } else { " " }),
+            Span::styled(rule, Style::new().fg(SURFACE)),
+        ]),
+        head,
+    );
+    body
+}
+
+/// A solid bar: the used part in `color`, the rest as a dark track. Any use shows at least one cell.
+fn bar(ratio: f64, width: u16, color: Color) -> Vec<Span<'static>> {
+    let width = width as usize;
+    let ratio = ratio.clamp(0.0, 1.0);
+    let filled = ((ratio * width as f64).round() as usize).clamp(usize::from(ratio > 0.0), width);
+    vec![
+        Span::styled("█".repeat(filled), Style::new().fg(color)),
+        Span::styled("█".repeat(width - filled), Style::new().fg(TRACK)),
+    ]
+}
+
+/// Label, bar, value on one line.
+fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) {
+    let [l, b, v] = Layout::horizontal([
+        Constraint::Length(10),
+        Constraint::Fill(1),
+        Constraint::Length(17),
+    ])
+    .spacing(1)
+    .areas(area);
+    frame.render_widget(
+        Line::from(Span::styled(label.to_owned(), Style::new().fg(SUBTEXT))),
+        l,
+    );
+    frame.render_widget(Line::from(bar(ratio, b.width, level_color(ratio))), b);
+    frame.render_widget(
+        Line::from(Span::styled(value, Style::new().fg(TEXT))).right_aligned(),
+        v,
+    );
+}
+
+/// Label and free text on one line, aligned with the meters.
+fn fact(frame: &mut Frame, area: Rect, label: &str, value: Vec<Span<'static>>) {
+    let [l, v] = Layout::horizontal([Constraint::Length(10), Constraint::Fill(1)])
+        .spacing(1)
+        .areas(area);
+    frame.render_widget(
+        Line::from(Span::styled(label.to_owned(), Style::new().fg(SUBTEXT))),
+        l,
+    );
+    frame.render_widget(Line::from(value), v);
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel("Status", "◉");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = section(frame, area, "◉", "Status", "");
     let (score, reasons) = app.health();
     let m = mood(score);
     let [art, pulse, line1, line2] = Layout::vertical([
@@ -283,19 +347,18 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         pulse,
     );
 
-    let checks = &app.checks[0];
-    let (passed, total) = checks
+    let (passed, total) = app.checks[app.env]
         .iter()
         .fold((0, 0), |(p, t), c| (p + c.passed, t + c.total));
-    let uptime = if total > 0 {
+    let rate = if total > 0 {
         format!("{:.1}%", passed as f64 / total as f64 * 100.0)
     } else {
         "–".into()
     };
     frame.render_widget(
         Line::from(vec![
-            muted(" probes passed "),
-            Span::styled(uptime, Style::new().fg(TEXT)),
+            muted("probes passed "),
+            Span::styled(rate, Style::new().fg(TEXT)),
             muted(" this session"),
         ]),
         line1,
@@ -310,10 +373,10 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         String::new()
     };
     frame.render_widget(
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(format!("{why}{more}"), Style::new().fg(score_color(score))),
-        ]),
+        Line::from(Span::styled(
+            format!("{why}{more}"),
+            Style::new().fg(score_color(score)),
+        )),
         line2,
     );
 }
@@ -327,15 +390,11 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             .and_then(|c| c.subdomain.as_ref())
             .map(|sub| format!("https://{}.{sub}.workers.dev", ENVS[1].script))
     };
-    let block = panel("Pages", "◎").title_bottom(
-        Line::from(muted(format!(
-            " {} ",
-            base.as_deref().unwrap_or("address unknown")
-        )))
-        .right_aligned(),
-    );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let host = base
+        .as_deref()
+        .map(|b| b.trim_start_matches("https://"))
+        .unwrap_or("");
+    let inner = section(frame, area, "◎", "Pages", host);
     if base.is_none() {
         let why = app
             .no_cloud
@@ -345,12 +404,14 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Paragraph::new(muted(why)).wrap(Wrap { trim: true }), inner);
         return;
     }
-    let rows = Layout::vertical(CHECKS.iter().map(|_| Constraint::Length(1)))
-        .spacing(0)
-        .split(inner);
-    for ((check, &(label, _, _)), row) in app.checks[app.env].iter().zip(CHECKS).zip(rows.iter()) {
+    let checks = &app.checks[app.env];
+    let locked = checks
+        .iter()
+        .any(|c| c.last.as_ref().is_some_and(|p| p.locked));
+    let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
+    for ((check, &(label, _, _)), row) in checks.iter().zip(CHECKS).zip(rows.iter()) {
         let [name, code, time, spark] = Layout::horizontal([
-            Constraint::Length(17),
+            Constraint::Length(16),
             Constraint::Length(6),
             Constraint::Length(8),
             Constraint::Fill(1),
@@ -359,6 +420,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
         .areas(*row);
         let (dot, color, code_text, ms) = match &check.last {
             None => ("○", OVERLAY, "···".to_owned(), None),
+            Some(probe) if probe.locked => ("◌", OVERLAY, "login".into(), None),
             Some(probe) => match &probe.result {
                 Ok((status, ms)) if probe.ok() => (
                     "●",
@@ -381,25 +443,49 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             Line::from(Span::styled(code_text, Style::new().fg(color))).right_aligned(),
             code,
         );
-        let ms_text = ms
-            .map(|ms| format!("{ms} ms"))
-            .unwrap_or_else(|| "–".into());
-        frame.render_widget(Line::from(muted(ms_text)).right_aligned(), time);
-        let history: Vec<u64> = check
-            .history
-            .iter()
-            .rev()
-            .take(spark.width as usize)
-            .rev()
-            .copied()
-            .collect();
-        let max = history.iter().copied().max().unwrap_or(1).max(SLOW_MS / 3);
         frame.render_widget(
-            Sparkline::default()
-                .data(&history)
-                .max(max)
-                .style(Style::new().fg(if color == RED { RED } else { BLUE })),
-            spark,
+            Line::from(muted(
+                ms.map(|ms| format!("{ms} ms"))
+                    .unwrap_or_else(|| "–".into()),
+            ))
+            .right_aligned(),
+            time,
+        );
+        if !locked {
+            let history: Vec<u64> = check
+                .history
+                .iter()
+                .rev()
+                .take(spark.width as usize)
+                .rev()
+                .copied()
+                .collect();
+            let max = history.iter().copied().max().unwrap_or(1).max(SLOW_MS / 3);
+            frame.render_widget(
+                Sparkline::default()
+                    .data(&history)
+                    .max(max)
+                    .style(Style::new().fg(if color == RED { RED } else { BLUE })),
+                spark,
+            );
+        }
+    }
+    if locked {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(muted(
+                    "Behind Cloudflare Access: the site answers with its login page.",
+                )),
+                Line::from(muted(
+                    "Add an Access service token to probe the pages themselves (see ?).",
+                )),
+            ])
+            .wrap(Wrap { trim: true }),
+            Rect {
+                y: rows[6].y + 1,
+                height: 2,
+                ..rows[6]
+            },
         );
     }
 }
@@ -413,150 +499,132 @@ fn no_data(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
-    let block = panel("Traffic · last 24 hours", "↯");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = section(frame, area, "↯", "Traffic", "requests per hour · 24 h");
     let Some(stats) = stats.filter(|s| !s.hourly.is_empty()) else {
         return no_data(frame, app, inner);
     };
-    let requests: Vec<(f64, f64)> = stats
-        .hourly
-        .iter()
-        .enumerate()
-        .map(|(i, &(r, _))| (i as f64, r))
-        .collect();
-    let errors: Vec<(f64, f64)> = stats
-        .hourly
-        .iter()
-        .enumerate()
-        .map(|(i, &(_, e))| (i as f64, e))
-        .collect();
-    let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max) * 1.15;
-    let chart = Chart::new(vec![
-        Dataset::default()
-            .name("requests")
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::new().fg(BLUE))
-            .data(&requests),
-        Dataset::default()
-            .name("errors")
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::new().fg(RED))
-            .data(&errors),
-    ])
-    .x_axis(
-        Axis::default()
-            .bounds([0.0, 23.0])
-            .style(Style::new().fg(OVERLAY))
-            .labels(["-23h", "-12h", "now"]),
-    )
-    .y_axis(
-        Axis::default()
-            .bounds([0.0, top])
-            .style(Style::new().fg(OVERLAY))
-            .labels(["0".to_owned(), short(top / 2.0), short(top)]),
-    )
-    .legend_position(Some(ratatui::widgets::LegendPosition::TopLeft));
-    frame.render_widget(chart, inner);
-}
-
-fn gauge<'a>(label: &'a str, ratio: f64, value: String) -> (LineGauge<'a>, Line<'a>, Line<'a>) {
-    let ratio = ratio.clamp(0.0, 1.0);
-    let color = level_color(ratio);
-    (
-        LineGauge::default()
-            .ratio(ratio)
-            .label("")
-            .filled_symbol("━")
-            .unfilled_symbol("─")
-            .filled_style(Style::new().fg(color))
-            .unfilled_style(Style::new().fg(SURFACE)),
-        Line::from(Span::styled(label, Style::new().fg(SUBTEXT))),
-        Line::from(Span::styled(value, Style::new().fg(TEXT))).right_aligned(),
-    )
-}
-
-/// A labelled bar on one row: label, bar, value.
-fn gauge_row(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) {
-    let [l, bar, v] = Layout::horizontal([
-        Constraint::Length(12),
-        Constraint::Fill(1),
-        Constraint::Length(18),
+    let [chart_area, summary] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+    // Bars take a whole number of columns each, and the scale sits right after them.
+    let per = (chart_area.width.saturating_sub(7) / stats.hourly.len() as u16).max(1);
+    let [bars_area, scale] = Layout::horizontal([
+        Constraint::Length(per * stats.hourly.len() as u16),
+        Constraint::Length(6),
     ])
     .spacing(1)
-    .areas(area);
-    let (g, label, value) = gauge(label, ratio, value);
-    frame.render_widget(label, l);
-    frame.render_widget(g, bar);
-    frame.render_widget(value, v);
-}
+    .areas(chart_area);
 
-fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
-    let block = panel(&format!("Worker · {}", ENVS[app.env].script), "⚙");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let Some(stats) = stats else {
-        return no_data(frame, app, inner);
-    };
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(1),
-    ])
-    .split(inner);
-    let rate = if stats.requests > 0.0 {
-        stats.errors / stats.requests
-    } else {
-        0.0
-    };
+    let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max);
+    // Thin bars coloured by height, red where the hour had errors, like a CPU meter.
+    let bars: Vec<Bar> = stats
+        .hourly
+        .iter()
+        .map(|&(requests, errors)| {
+            let share = requests / top;
+            let color = match () {
+                _ if errors > 0.0 => RED,
+                _ if share > 0.75 => MAUVE,
+                _ if share > 0.4 => LAVENDER,
+                _ => BLUE,
+            };
+            Bar::new(requests as u64)
+                .style(Style::new().fg(color))
+                .text_value(String::new())
+        })
+        .collect();
+    frame.render_widget(
+        BarChart::default()
+            .data(BarGroup::new(bars))
+            .bar_width(per.saturating_sub(1).max(1))
+            .bar_gap(u16::from(per > 1))
+            .max(top as u64),
+        bars_area,
+    );
+    let mid = scale.height / 2;
+    for (row, text) in [
+        (0, short(top)),
+        (mid, short(top / 2.0)),
+        (scale.height.saturating_sub(1), "0".into()),
+    ] {
+        frame.render_widget(
+            Line::from(muted(text)),
+            Rect {
+                y: scale.y + row,
+                height: 1,
+                ..scale
+            },
+        );
+    }
+
+    let (peak_at, peak) =
+        stats.hourly.iter().enumerate().fold(
+            (0, 0.0),
+            |best, (i, &(r, _))| if r > best.1 { (i, r) } else { best },
+        );
+    let peak_hour =
+        (chrono::Local::now() - chrono::Duration::hours(23 - peak_at as i64)).format("%H:00");
     frame.render_widget(
         Line::from(vec![
-            muted(" Requests "),
             Span::styled(short(stats.requests), Style::new().fg(TEXT).bold()),
-            muted("   Errors "),
+            muted(" requests · "),
             Span::styled(
                 short(stats.errors),
                 Style::new()
                     .fg(if stats.errors > 0.0 { RED } else { TEXT })
                     .bold(),
             ),
-            muted("   Today "),
-            Span::styled(short(stats.requests_today), Style::new().fg(TEXT).bold()),
+            muted(format!(" errors · peak {}/h at {peak_hour}", short(peak))),
         ]),
-        rows[0],
+        summary,
     );
-    // Error rate on a 0–5% scale, so a small rise is visible.
-    gauge_row(
+}
+
+fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
+    let inner = section(frame, area, "⚙", "Worker", ENVS[app.env].script);
+    let Some(stats) = stats else {
+        return no_data(frame, app, inner);
+    };
+    let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
+    let rate = if stats.requests > 0.0 {
+        stats.errors / stats.requests
+    } else {
+        0.0
+    };
+    fact(
         frame,
-        rows[2],
-        " Error rate",
+        rows[0],
+        "Requests",
+        vec![
+            Span::styled(short(stats.requests), Style::new().fg(TEXT)),
+            muted(" in 24 h · "),
+            Span::styled(short(stats.requests_today), Style::new().fg(TEXT)),
+            muted(" today"),
+        ],
+    );
+    // The error bar fills at 5%, so a small rise is already visible.
+    meter(
+        frame,
+        rows[1],
+        "Errors",
         rate / 0.05,
         format!("{:.2}%", rate * 100.0),
     );
-    gauge_row(
+    meter(
         frame,
-        rows[3],
-        " CPU p50",
+        rows[2],
+        "CPU p50",
         stats.cpu_p50_ms / WORKER_CPU_MS,
         format!("{:.1} / {WORKER_CPU_MS:.0} ms", stats.cpu_p50_ms),
     );
-    gauge_row(
+    meter(
         frame,
-        rows[4],
-        " CPU p99",
+        rows[3],
+        "CPU p99",
         stats.cpu_p99_ms / WORKER_CPU_MS,
         format!("{:.1} / {WORKER_CPU_MS:.0} ms", stats.cpu_p99_ms),
     );
     let deploy = match &stats.deploy {
-        Some(d) => Line::from(vec![
-            muted(" Deployed "),
+        Some(d) => vec![
             Span::styled(
                 d.when.map(ago).unwrap_or_else(|| "?".into()),
                 Style::new().fg(TEXT),
@@ -564,32 +632,16 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
             muted(format!(
                 " · {} · ",
                 if d.source.is_empty() {
-                    "unknown source"
+                    "unknown"
                 } else {
                     &d.source
                 }
             )),
             Span::styled(d.version.clone(), Style::new().fg(LAVENDER)),
-        ]),
-        None => Line::from(muted(" No deployment found")),
+        ],
+        None => vec![muted("none found")],
     };
-    frame.render_widget(deploy, rows[5]);
-    // Requests per hour as bars, newest on the right.
-    let bars: Vec<(&str, u64)> = stats.hourly.iter().map(|&(r, _)| ("", r as u64)).collect();
-    let [_, bars_area] =
-        Layout::horizontal([Constraint::Length(1), Constraint::Fill(1)]).areas(rows[6]);
-    if bars_area.height > 2 && !bars.is_empty() {
-        let width = (bars_area.width / bars.len() as u16).max(1);
-        let chart = BarChart::default()
-            .block(Block::new().title(muted("requests per hour")))
-            .data(bars.as_slice())
-            .bar_width(width.saturating_sub(1).max(1))
-            .bar_gap(u16::from(width > 1))
-            .bar_style(Style::new().fg(MAUVE))
-            // Numbers on 24 thin bars are noise; the chart beside shows the scale.
-            .value_style(Style::new().fg(MAUVE).bg(MAUVE));
-        frame.render_widget(chart, bars_area);
-    }
+    fact(frame, rows[4], "Deployed", deploy);
     if let Some(problem) = app.cloud.as_ref().and_then(|c| c.problems.first()) {
         let count = app.cloud.as_ref().map_or(0, |c| c.problems.len());
         let more = if count > 1 {
@@ -597,38 +649,41 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         } else {
             String::new()
         };
+        let rest = Rect {
+            height: inner.height.saturating_sub(6),
+            ..rows[6]
+        };
         frame.render_widget(
-            Line::from(Span::styled(
-                format!(" ⚠ {problem}{more}"),
+            Paragraph::new(Span::styled(
+                format!("⚠ {problem}{more}"),
                 Style::new().fg(PEACH),
-            )),
-            rows[7],
+            ))
+            .wrap(Wrap { trim: true }),
+            rest,
         );
     }
 }
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
-    let block = panel("Free plan · today (UTC)", "▤");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = section(frame, area, "▤", "Free plan", "today, UTC");
     let Some(cloud) = cloud else {
         return no_data(frame, app, inner);
     };
     let rows = Layout::vertical([Constraint::Length(1); 5]).split(inner);
     let r = cloud.account_requests_today;
-    gauge_row(
+    meter(
         frame,
         rows[0],
-        " Requests",
+        "Requests",
         r / WORKER_REQUESTS_PER_DAY,
         format!("{} / {}", short(r), short(WORKER_REQUESTS_PER_DAY)),
     );
     match &cloud.envs[app.env].d1 {
         Some(d1) => {
-            gauge_row(
+            meter(
                 frame,
                 rows[1],
-                " D1 reads",
+                "D1 reads",
                 d1.rows_read_today / D1_ROWS_READ_PER_DAY,
                 format!(
                     "{} / {}",
@@ -636,10 +691,10 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
                     short(D1_ROWS_READ_PER_DAY)
                 ),
             );
-            gauge_row(
+            meter(
                 frame,
                 rows[2],
-                " D1 writes",
+                "D1 writes",
                 d1.rows_written_today / D1_ROWS_WRITTEN_PER_DAY,
                 format!(
                     "{} / {}",
@@ -647,24 +702,28 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
                     short(D1_ROWS_WRITTEN_PER_DAY)
                 ),
             );
-            gauge_row(
+            meter(
                 frame,
                 rows[3],
-                " D1 storage",
+                "D1 size",
                 d1.size_bytes / D1_STORAGE_BYTES,
                 format!("{} / 5 GB", bytes(d1.size_bytes)),
             );
-            frame.render_widget(
-                Line::from(muted(format!(
-                    " {} tables · requests count the whole account",
-                    d1.tables
-                ))),
+            fact(
+                frame,
                 rows[4],
+                "Total",
+                vec![
+                    Span::styled(format!("{} tables", d1.tables), Style::new().fg(TEXT)),
+                    muted(" · requests count the whole account"),
+                ],
             );
         }
-        None => frame.render_widget(
-            Line::from(muted(" No D1 database with this Worker's name")),
+        None => fact(
+            frame,
             rows[1],
+            "D1",
+            vec![muted("no database with this Worker's name")],
         ),
     }
 }
@@ -689,10 +748,9 @@ fn level_style(level: &str) -> Style {
     }
 }
 
+/// Errors grouped by message, most frequent first, as a ranked list with mini-bars.
 fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel("Recent errors", "⚠");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = section(frame, area, "⚠", "Errors", "last 24 h, by message");
     let events = match &app.logs[app.env] {
         Some(Ok(events)) => events,
         Some(Err(err)) => {
@@ -704,29 +762,39 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
         }
         None => return no_data(frame, app, inner),
     };
-    let lines: Vec<Line> = events
+    // Newest first, so the first event of each group is its latest.
+    let mut groups: Vec<(&str, &str, String, usize)> = Vec::new();
+    for e in events.iter().filter(|e| is_error(e)) {
+        match groups.iter_mut().find(|g| g.0 == e.message) {
+            Some(group) => group.3 += 1,
+            None => groups.push((&e.message, &e.trigger, log_time(e), 1)),
+        }
+    }
+    if groups.is_empty() {
+        return frame.render_widget(
+            Line::from(Span::styled("✓ none", Style::new().fg(GREEN))),
+            inner,
+        );
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.3));
+    let most = groups[0].3 as f64;
+    let lines: Vec<Line> = groups
         .iter()
-        .filter(|e| is_error(e))
         .take(inner.height as usize)
-        .map(|e| {
+        .enumerate()
+        .map(|(i, (message, trigger, time, count))| {
+            let filled = ((*count as f64 / most) * 5.0).ceil() as usize;
             Line::from(vec![
-                muted(format!(" {} ", log_time(e))),
-                Span::styled(format!("{} ", e.trigger), Style::new().fg(SUBTEXT)),
-                Span::styled(e.message.clone(), Style::new().fg(RED)),
+                muted(format!("#{:<3}", i + 1)),
+                Span::styled("▮".repeat(filled), Style::new().fg(RED)),
+                Span::styled("▯".repeat(5 - filled), Style::new().fg(SURFACE)),
+                Span::styled(format!("{count:>5}  "), Style::new().fg(TEXT)),
+                Span::styled(format!("{message}  "), Style::new().fg(TEXT)),
+                muted(format!("{trigger} · {time}")),
             ])
         })
         .collect();
-    if lines.is_empty() {
-        frame.render_widget(
-            Line::from(Span::styled(
-                " ✓ No errors in the last 24 hours",
-                Style::new().fg(GREEN),
-            )),
-            inner,
-        );
-    } else {
-        frame.render_widget(Paragraph::new(lines), inner);
-    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -807,10 +875,10 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_help(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    let [popup] = Layout::horizontal([Constraint::Length(74)])
+    let [popup] = Layout::horizontal([Constraint::Length(92)])
         .flex(Flex::Center)
         .areas(area);
-    let [popup] = Layout::vertical([Constraint::Length(30)])
+    let [popup] = Layout::vertical([Constraint::Length(36)])
         .flex(Flex::Center)
         .areas(popup);
     frame.render_widget(Clear, popup);
@@ -900,6 +968,7 @@ mod tests {
                 .map(|&(_, _, expected)| Probe {
                     result: Ok((expected, if slow { 2100 } else { 180 })),
                     expected,
+                    locked: false,
                 })
                 .collect::<Vec<_>>()
         };
@@ -977,9 +1046,9 @@ mod tests {
             "Status",
             "Pages",
             "Traffic",
-            "Worker · zawdam-portfolio",
+            "Worker zawdam-portfolio",
             "Free plan",
-            "Recent errors",
+            "Errors",
             "All clear",
             "Meta Pixel statistics failed",
         ] {
@@ -1005,15 +1074,36 @@ mod tests {
             .map(|&(_, _, e)| Probe {
                 result: Ok((e, 100)),
                 expected: e,
+                locked: false,
             })
             .collect();
         probes[0] = Probe {
             result: Ok((500, 90)),
             expected: 200,
+            locked: false,
         };
         app.update(Msg::Health(0, probes));
         let (score, reasons) = app.health();
         assert_eq!(score, 80);
         assert_eq!(reasons, ["production Home failing"]);
+    }
+
+    #[test]
+    fn staging_behind_access_shows_locked_and_keeps_health() {
+        let mut app = sample();
+        let locked: Vec<Probe> = CHECKS
+            .iter()
+            .map(|&(_, _, e)| Probe {
+                result: Ok((302, 40)),
+                expected: e,
+                locked: true,
+            })
+            .collect();
+        app.update(Msg::Health(1, locked));
+        app.env = 1;
+        let screen = render(&mut app);
+        println!("{screen}");
+        assert!(screen.contains("login") && screen.contains("Behind Cloudflare Access"));
+        assert_eq!(app.health().0, 100);
     }
 }

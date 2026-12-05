@@ -52,12 +52,32 @@ pub fn token() -> Option<String> {
     {
         return Some(token.trim().to_owned());
     }
+    keychain(KEYCHAIN_SERVICE)
+}
+
+fn keychain(service: &str) -> Option<String> {
     let out = Command::new("security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+        .args(["find-generic-password", "-s", service, "-w"])
         .output()
         .ok()?;
-    let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (out.status.success() && !token.is_empty()).then_some(token)
+    let value = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !value.is_empty()).then_some(value)
+}
+
+/// A Cloudflare Access service token for staging, so probes reach the pages behind the login.
+/// From CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or the Keychain items
+/// `zaws-cloudflare-cli-access-id` and `zaws-cloudflare-cli-access-secret`.
+pub fn access_token() -> Option<(String, String)> {
+    let pick = |var: &str, item: &str| {
+        std::env::var(var)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| keychain(&format!("{KEYCHAIN_SERVICE}-{item}")))
+    };
+    Some((
+        pick("CF_ACCESS_CLIENT_ID", "access-id")?,
+        pick("CF_ACCESS_CLIENT_SECRET", "access-secret")?,
+    ))
 }
 
 pub fn account_id() -> Option<String> {

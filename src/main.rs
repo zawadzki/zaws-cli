@@ -36,6 +36,7 @@ fn wait(trigger: &Receiver<()>, every: Duration) -> bool {
 fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Option<String>>>) {
     thread::spawn(move || {
         let agent = health::agent();
+        let access = config::access_token();
         loop {
             let _ = tx.send(Msg::Busy(true));
             for (i, env) in ENVS.iter().enumerate() {
@@ -43,9 +44,15 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
                     .url
                     .map(str::to_owned)
                     .or_else(|| staging.lock().ok()?.clone());
+                // Only staging sits behind Access; production never gets the token.
+                let token = if env.url.is_none() {
+                    access.as_ref()
+                } else {
+                    None
+                };
                 if let Some(base) = base
                     && tx
-                        .send(Msg::Health(i, health::probe_all(&agent, &base)))
+                        .send(Msg::Health(i, health::probe_all(&agent, &base, token)))
                         .is_err()
                 {
                     return;

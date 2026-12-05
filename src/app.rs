@@ -79,9 +79,10 @@ impl App {
         match msg {
             Msg::Health(env, probes) => {
                 for (check, probe) in self.checks[env].iter_mut().zip(probes) {
-                    check.total += 1;
-                    if probe.ok() {
-                        check.passed += 1;
+                    // A page behind the Access login is neither passing nor failing.
+                    if !probe.locked {
+                        check.total += 1;
+                        check.passed += u32::from(probe.ok());
                     }
                     if check.history.len() == HISTORY {
                         check.history.pop_front();
@@ -137,7 +138,9 @@ impl App {
         for (env, checks) in self.checks.iter().enumerate() {
             let weight = if env == 0 { 1 } else { 4 };
             for (check, &(label, _, _)) in checks.iter().zip(CHECKS) {
-                let Some(probe) = &check.last else { continue };
+                let Some(probe) = check.last.as_ref().filter(|p| !p.locked) else {
+                    continue;
+                };
                 if !probe.ok() {
                     score -= 20 / weight;
                     reasons.push(format!("{} {label} failing", ENVS[env].name));

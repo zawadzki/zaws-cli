@@ -10,6 +10,15 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. Staging's address comes from the account's workers.dev subdomain.
 
+Staging sits behind Cloudflare Access, so its pages show as **login** and don't count against health. To probe the pages themselves, create an Access service token (**Zero Trust → Access → Service credentials**), allow it in the staging application's policy (action **Service Auth**), and store it:
+
+```sh
+security add-generic-password -s zaws-cloudflare-cli-access-id -a cloudflare -w
+security add-generic-password -s zaws-cloudflare-cli-access-secret -a cloudflare -w
+```
+
+Or set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The token is sent only to staging.
+
 ## Run
 
 ```sh

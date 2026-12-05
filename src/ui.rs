@@ -238,9 +238,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Line::from(muted(updated)).alignment(Alignment::Right), area);
 }
 
-/// The empty part of a bar: one step darker than panel borders.
-const TRACK: Color = Color::Rgb(49, 50, 68);
-
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     let [top, mid, bottom] = Layout::vertical([
         Constraint::Min(14),
@@ -321,8 +318,7 @@ fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Co
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// Five cells, ▮ for each fifth used, the rest ▯: the compact bar of the Worker and Errors
-/// sections. Any use shows one cell.
+/// Five cells, ▮ for each fifth used, the rest ▯: the bar used everywhere. Any use shows one cell.
 fn mini_bar(ratio: f64, color: Color) -> Vec<Span<'static>> {
     let filled = ((ratio.clamp(0.0, 1.0) * 5.0).ceil() as usize).min(5);
     vec![
@@ -331,35 +327,11 @@ fn mini_bar(ratio: f64, color: Color) -> Vec<Span<'static>> {
     ]
 }
 
-/// A solid bar: the used part in `color`, the rest as a dark track. Any use shows at least one cell.
-fn bar(ratio: f64, width: u16, color: Color) -> Vec<Span<'static>> {
-    let width = width as usize;
-    let ratio = ratio.clamp(0.0, 1.0);
-    let filled = ((ratio * width as f64).round() as usize).clamp(usize::from(ratio > 0.0), width);
-    vec![
-        Span::styled("█".repeat(filled), Style::new().fg(color)),
-        Span::styled("█".repeat(width - filled), Style::new().fg(TRACK)),
-    ]
-}
-
-/// Label, bar, value on one line.
+/// Label, five-cell bar and value on one line, as in every section with bars.
 fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) {
-    let [l, b, v] = Layout::horizontal([
-        Constraint::Length(10),
-        Constraint::Fill(1),
-        Constraint::Length(17),
-    ])
-    .spacing(1)
-    .areas(area);
-    frame.render_widget(
-        Line::from(Span::styled(label.to_owned(), Style::new().fg(SUBTEXT))),
-        l,
-    );
-    frame.render_widget(Line::from(bar(ratio, b.width, level_color(ratio))), b);
-    frame.render_widget(
-        Line::from(Span::styled(value, Style::new().fg(TEXT))).right_aligned(),
-        v,
-    );
+    let mut spans = mini_bar(ratio, level_color(ratio));
+    spans.push(Span::styled(format!("  {value}"), Style::new().fg(TEXT)));
+    fact(frame, area, label, spans);
 }
 
 /// Label and free text on one line, aligned with the meters.
@@ -660,34 +632,26 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         ],
     );
     // Bars fill at 5% errors and at 100 ms of CPU, so a rise shows before it is a problem.
-    let compact = |ratio: f64, value: String| {
-        let mut spans = mini_bar(ratio, level_color(ratio));
-        spans.push(Span::styled(format!("  {value}"), Style::new().fg(TEXT)));
-        spans
-    };
-    fact(
+    meter(
         frame,
         rows[1],
         "Error rate",
-        compact(rate / 0.05, format!("{:.2}%", rate * 100.0)),
+        rate / 0.05,
+        format!("{:.2}%", rate * 100.0),
     );
-    fact(
+    meter(
         frame,
         rows[2],
         "CPU median",
-        compact(
-            stats.cpu_p50_ms / CPU_SCALE_MS,
-            format!("{:.1} ms", stats.cpu_p50_ms),
-        ),
+        stats.cpu_p50_ms / CPU_SCALE_MS,
+        format!("{:.1} ms", stats.cpu_p50_ms),
     );
-    fact(
+    meter(
         frame,
         rows[3],
         "CPU p99",
-        compact(
-            stats.cpu_p99_ms / CPU_SCALE_MS,
-            format!("{:.1} ms", stats.cpu_p99_ms),
-        ),
+        stats.cpu_p99_ms / CPU_SCALE_MS,
+        format!("{:.1} ms", stats.cpu_p99_ms),
     );
     let deploy = match &stats.deploy {
         Some(d) => vec![

@@ -1,8 +1,8 @@
 //! The site's 3D logo (border.glb around z.glb), turning in ASCII like voxcii.
 //!
 //! Each frame rotates the triangles, projects them onto the character grid, keeps the nearest
-//! surface per cell and shades it by how much it faces the light. As on the site, the whole logo
-//! turns around the vertical axis and the border also tumbles around the horizontal one.
+//! surface per cell and shades it by how much it faces the light. The Z stays still, facing the
+//! viewer; the border spins around the vertical axis and tumbles around the horizontal one.
 
 type V3 = [f32; 3];
 
@@ -131,13 +131,10 @@ impl Logo {
 
         for (model, part) in [(&self.border, Part::Border), (&self.z, Part::Z)] {
             for tri in &model.triangles {
-                let v = tri.map(|p| {
-                    let p = if part == Part::Border {
-                        rotate_x(p, tumble)
-                    } else {
-                        p
-                    };
-                    rotate_x(rotate_y(p, spin), tilt)
+                // The Z faces the viewer and stays still; only the border turns around it.
+                let v = tri.map(|p| match part {
+                    Part::Border => rotate_x(rotate_y(rotate_x(p, tumble), spin), tilt),
+                    Part::Z => p,
                 });
                 let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
                 // Both sides lit: the meshes' winding is not relied on.

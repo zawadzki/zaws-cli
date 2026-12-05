@@ -5,7 +5,7 @@ edition = "2024"
 description = "Terminal dashboard for the zawdam.dev portfolio on Cloudflare"
 
 [[bin]]
-name = "zaws"
+name = "zaws-cli"
 path = "src/main.rs"
 
 [dependencies]

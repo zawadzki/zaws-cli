@@ -1,4 +1,6 @@
-# zaws
+# zaws-cli
+
+Part of the zaws family with `zaws-cms`, the portfolio's Payload CMS.
 
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
@@ -22,8 +24,11 @@ Or set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The token is sent on
 ## Run
 
 ```sh
-cargo run --release          # or: cargo install --path . && zaws
+cargo install --path .        # once, and again after each change
+zaws-cli
 ```
+
+Or without installing: `cargo run --release`.
 
 Without a token, only the page probes for production run. Press `?` in the app for keys and setup.
 

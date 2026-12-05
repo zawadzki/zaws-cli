@@ -17,7 +17,6 @@ use crate::config::{
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, SLOW_MS,
 };
 use crate::logo::Part;
-use crate::mascot::{self, Mood};
 
 const TEXT: Color = Color::Rgb(205, 214, 244);
 const SUBTEXT: Color = Color::Rgb(166, 173, 200);
@@ -31,6 +30,7 @@ const YELLOW: Color = Color::Rgb(249, 226, 175);
 const PEACH: Color = Color::Rgb(250, 179, 135);
 const RED: Color = Color::Rgb(243, 139, 168);
 const LAVENDER: Color = Color::Rgb(180, 190, 254);
+const MAROON: Color = Color::Rgb(235, 160, 172);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -74,19 +74,43 @@ fn level_color(ratio: f64) -> Color {
     }
 }
 
-fn mood(score: u8) -> Mood {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mood {
+    /// No probe has answered yet.
+    Checking,
+    /// Score 90–100.
+    Good,
+    /// Score 70–89.
+    Warn,
+    /// Score below 70.
+    Bad,
+}
+
+fn mood(app: &App, score: u8) -> Mood {
     match score {
+        _ if !app.checks[0].iter().any(|c| c.last.is_some()) => Mood::Checking,
         90.. => Mood::Good,
         70.. => Mood::Warn,
         _ => Mood::Bad,
     }
 }
 
-fn score_color(score: u8) -> Color {
-    match mood(score) {
+fn score_color(mood: Mood) -> Color {
+    match mood {
+        Mood::Checking => OVERLAY,
         Mood::Good => GREEN,
         Mood::Warn => YELLOW,
         Mood::Bad => RED,
+    }
+}
+
+/// The logo's colours per status: (Z, border).
+fn logo_colors(mood: Mood) -> (Color, Color) {
+    match mood {
+        Mood::Checking => (SUBTEXT, OVERLAY),
+        Mood::Good => (MAUVE, BLUE),
+        Mood::Warn => (YELLOW, PEACH),
+        Mood::Bad => (RED, MAROON),
     }
 }
 
@@ -121,12 +145,13 @@ pub fn ago(when: DateTime<Utc>) -> String {
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let [top, rule] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
     let (score, _) = app.health();
-    let measured = app.checks[0].iter().any(|c| c.last.is_some());
-    let status = match (measured, mood(score)) {
-        (false, _) => "Checking…",
-        (true, Mood::Good) => "All clear",
-        (true, Mood::Warn) => "Degraded",
-        (true, Mood::Bad) => "Trouble",
+    let mood = mood(app, score);
+    let measured = mood != Mood::Checking;
+    let status = match mood {
+        Mood::Checking => "Checking…",
+        Mood::Good => "All clear",
+        Mood::Warn => "Degraded",
+        Mood::Bad => "Trouble",
     };
     let tab = |label: &str, key: &str, on: bool| {
         let style = if on {
@@ -160,14 +185,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             Style::new().fg(Color::Black).bg(env_color).bold(),
         ),
         Span::raw("  Health "),
-        Span::styled(
-            "● ",
-            Style::new().fg(if measured {
-                score_color(score)
-            } else {
-                OVERLAY
-            }),
-        ),
+        Span::styled("● ", Style::new().fg(score_color(mood))),
         Span::styled(
             if measured {
                 score.to_string()
@@ -225,18 +243,14 @@ const TRACK: Color = Color::Rgb(49, 50, 68);
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     let [top, mid, bottom] = Layout::vertical([
-        Constraint::Min(11),
+        Constraint::Min(14),
         Constraint::Length(10),
         Constraint::Length(9),
     ])
     .areas(area);
-    let [logo, status, pages] = Layout::horizontal([
-        Constraint::Length(30),
-        Constraint::Length(38),
-        Constraint::Fill(1),
-    ])
-    .spacing(1)
-    .areas(top);
+    let [status, pages] = Layout::horizontal([Constraint::Length(46), Constraint::Fill(1)])
+        .spacing(1)
+        .areas(top);
     let columns = |area: Rect| -> [Rect; 2] {
         Layout::horizontal([Constraint::Fill(1); 2])
             .spacing(1)
@@ -244,7 +258,6 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     };
     let [traffic, worker] = columns(mid);
     let [quotas, recent] = columns(bottom);
-    draw_logo(frame, app, logo);
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
     let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
@@ -274,9 +287,8 @@ fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -
     inner
 }
 
-/// The site's 3D logo, turning. Brightness follows the shading; the Z and its border keep their own colours.
-fn draw_logo(frame: &mut Frame, app: &App, area: Rect) {
-    let inner = section(frame, area, "◆", "zawdam.dev", "");
+/// The site's 3D logo, turning, in the status's colours. Brightness follows the shading.
+fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Color)) {
     let Some(logo) = &app.logo else { return };
     let dim = |color: Color, level: f32| match color {
         Color::Rgb(r, g, b) => {
@@ -290,14 +302,14 @@ fn draw_logo(frame: &mut Frame, app: &App, area: Rect) {
         other => other,
     };
     let lines: Vec<Line> = logo
-        .render(app.tick, inner.width as usize, inner.height as usize)
+        .render(app.tick, area.width as usize, area.height as usize)
         .into_iter()
         .map(|row| {
             Line::from(
                 row.into_iter()
                     .map(|cell| match cell {
                         Some((glyph, level, part)) => {
-                            let base = if part == Part::Z { MAUVE } else { BLUE };
+                            let base = if part == Part::Z { z } else { border };
                             Span::styled(glyph.to_string(), Style::new().fg(dim(base, level)))
                         }
                         None => Span::raw(" "),
@@ -306,7 +318,7 @@ fn draw_logo(frame: &mut Frame, app: &App, area: Rect) {
             )
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// A solid bar: the used part in `color`, the rest as a dark track. Any use shows at least one cell.
@@ -355,27 +367,19 @@ fn fact(frame: &mut Frame, area: Rect, label: &str, value: Vec<Span<'static>>) {
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let inner = section(frame, area, "◉", "Status", "");
     let (score, reasons) = app.health();
-    let m = mood(score);
+    let m = mood(app, score);
     let [art, pulse, line1, line2] = Layout::vertical([
-        Constraint::Length(mascot::HEIGHT),
+        Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(inner);
-    let face = if m == Mood::Bad { RED } else { TEXT };
-    frame.render_widget(
-        Paragraph::new(mascot::frame(
-            app.tick,
-            m,
-            art.width,
-            [LAVENDER, YELLOW, BLUE, face],
-        )),
-        art,
-    );
+    render_logo(frame, app, art, logo_colors(m));
 
     // A heartbeat that scrolls; it flattens and stutters as health drops.
     let beat: [u64; 12] = match m {
+        Mood::Checking => [1; 12],
         Mood::Good => [1, 1, 1, 2, 9, 1, 4, 1, 1, 1, 1, 1],
         Mood::Warn => [1, 1, 2, 6, 1, 3, 1, 1, 2, 1, 1, 1],
         Mood::Bad => [1, 3, 1, 1, 5, 1, 1, 2, 1, 4, 1, 1],
@@ -387,7 +391,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         Sparkline::default()
             .data(&data)
             .max(9)
-            .style(Style::new().fg(score_color(score))),
+            .style(Style::new().fg(score_color(m))),
         pulse,
     );
 
@@ -419,7 +423,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(
         Line::from(Span::styled(
             format!("{why}{more}"),
-            Style::new().fg(score_color(score)),
+            Style::new().fg(score_color(m)),
         )),
         line2,
     );

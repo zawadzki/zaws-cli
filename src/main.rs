@@ -9,7 +9,6 @@ mod cf;
 mod config;
 mod health;
 mod logo;
-mod mascot;
 mod ui;
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};

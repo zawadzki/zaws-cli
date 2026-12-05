@@ -125,7 +125,8 @@ impl Logo {
         let t = tick as f32;
         let (spin, tumble, tilt) = (t * 0.05, t * 0.07, 0.25);
         // Character cells are about twice as tall as wide, so x is stretched to keep the shape.
-        let unit = (w as f32 / 2.0).min(h as f32) / 4.0;
+        // The border is 3.7 units across; this leaves a small margin around it.
+        let unit = (w as f32 / 2.0).min(h as f32) / 3.9;
         let light = normalize([-0.5, 0.6, 0.8]);
 
         for (model, part) in [(&self.border, Part::Border), (&self.z, Part::Z)] {

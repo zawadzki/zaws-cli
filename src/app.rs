@@ -52,6 +52,11 @@ pub struct App {
     pub logs: [Option<Result<Vec<LogEvent>, String>>; 2],
     pub errors_only: bool,
     pub log_table: TableState,
+    /// The selected event shown alone, without borders, so it can be selected with the mouse.
+    pub full_event: bool,
+    pub scroll: u16,
+    /// A short message for the footer, with the frame it appeared on.
+    pub notice: Option<(String, u64)>,
     pub quit: bool,
     /// None if the bundled models could not be read; the panel then stays empty.
     pub logo: Option<crate::logo::Logo>,
@@ -74,6 +79,9 @@ impl App {
             logs: [None, None],
             errors_only: false,
             log_table: TableState::new().with_selected(Some(0)),
+            full_event: false,
+            scroll: 0,
+            notice: None,
             quit: false,
             logo: crate::logo::Logo::new().ok(),
         }
@@ -123,6 +131,18 @@ impl App {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The selected event as pretty JSON, everything Workers Logs returned for it.
+    pub fn selected_json(&self) -> Option<String> {
+        let events = self.visible_logs();
+        let event = events.get(
+            self.log_table
+                .selected()
+                .unwrap_or(0)
+                .min(events.len().saturating_sub(1)),
+        )?;
+        serde_json::to_string_pretty(&event.raw).ok()
     }
 
     pub fn move_selection(&mut self, by: isize) {

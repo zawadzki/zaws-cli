@@ -11,6 +11,8 @@ mod health;
 mod logo;
 mod ui;
 
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -162,9 +164,44 @@ fn main() -> Result<()> {
     })
 }
 
+/// Puts text on the clipboard.
+/// shortcut: uses macOS pbcopy only; add OSC 52 if zaws runs on another system or over SSH.
+fn copy(text: &str) -> bool {
+    let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else {
+        return false;
+    };
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    written && child.wait().is_ok_and(|status| status.success())
+}
+
+fn copy_selected(app: &mut App) {
+    let message = match app.selected_json() {
+        Some(json) if copy(&json) => format!("Copied the event ({} bytes)", json.len()),
+        Some(_) => "Could not reach the clipboard (pbcopy)".to_owned(),
+        None => "No event selected".to_owned(),
+    };
+    app.notice = Some((message, app.tick));
+}
+
 fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[Sender<()>]) {
     if app.help {
         app.help = false;
+        return;
+    }
+    if app.full_event {
+        match code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = false,
+            KeyCode::Char('j') | KeyCode::Down => app.scroll = app.scroll.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => app.scroll = app.scroll.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => app.scroll = app.scroll.saturating_add(20),
+            KeyCode::PageUp => app.scroll = app.scroll.saturating_sub(20),
+            KeyCode::Char('g') | KeyCode::Home => app.scroll = 0,
+            KeyCode::Char('y') => copy_selected(app),
+            _ => {}
+        }
         return;
     }
     match code {
@@ -191,6 +228,11 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         KeyCode::Char('r') => refresh.iter().for_each(|go| {
             let _ = go.send(());
         }),
+        KeyCode::Enter if app.tab == Tab::Logs && app.selected_json().is_some() => {
+            app.full_event = true;
+            app.scroll = 0;
+        }
+        KeyCode::Char('y') if app.tab == Tab::Logs => copy_selected(app),
         KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
         KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
         KeyCode::PageDown => app.move_selection(10),

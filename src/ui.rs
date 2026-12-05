@@ -212,8 +212,11 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("?", "help"),
             ("q", "quit"),
         ],
+        Tab::Logs if app.full_event => &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")],
         Tab::Logs => &[
             ("j/k", "select"),
+            ("enter", "full event"),
+            ("y", "copy"),
             ("f", "errors only"),
             ("e", "environment"),
             ("r", "refresh"),
@@ -230,12 +233,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(muted(format!(" {what}")));
     }
     frame.render_widget(Line::from(spans), area);
-    let updated = app
-        .cloud_at
-        .or(app.checked_at[0])
-        .map(|t| format!("updated {} ", ago(t)))
-        .unwrap_or_default();
-    frame.render_widget(Line::from(muted(updated)).alignment(Alignment::Right), area);
+    // A notice such as "Copied" shows for about two seconds in place of the refresh time.
+    let right = match &app.notice {
+        Some((text, at)) if app.tick.wrapping_sub(*at) < 20 => {
+            Span::styled(format!("{text} "), Style::new().fg(GREEN))
+        }
+        _ => muted(
+            app.cloud_at
+                .or(app.checked_at[0])
+                .map(|t| format!("updated {} ", ago(t)))
+                .unwrap_or_default(),
+        ),
+    };
+    frame.render_widget(Line::from(right).alignment(Alignment::Right), area);
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
@@ -833,7 +843,35 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// One event alone, without borders, so a mouse selection copies only JSON.
+fn draw_full_event(frame: &mut Frame, app: &mut App, area: Rect) {
+    let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
+    let json = app.selected_json().unwrap_or_default();
+    let lines = json.lines().count() as u16;
+    app.scroll = app.scroll.min(lines.saturating_sub(body.height));
+    let position = app.log_table.selected().unwrap_or(0) + 1;
+    frame.render_widget(
+        Line::from(vec![
+            Span::styled(" Event ", Style::new().fg(MAUVE).bold()),
+            muted(format!(
+                "{position}/{} · {} lines · y copies all of it",
+                app.visible_logs().len(),
+                lines
+            )),
+        ]),
+        head,
+    );
+    // Not wrapped: a wrapped line would copy as two. Long values run off the edge; y copies them whole.
+    frame.render_widget(
+        Paragraph::new(Text::from(json).fg(SUBTEXT)).scroll((app.scroll, 0)),
+        body,
+    );
+}
+
 fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.full_event {
+        return draw_full_event(frame, app, area);
+    }
     let [list, detail] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(area);
     let filter = if app.errors_only {
         "errors only"
@@ -878,7 +916,6 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let selected = app.log_table.selected().unwrap_or(0).min(count - 1);
-    let raw = serde_json::to_string_pretty(&events[selected].raw).unwrap_or_default();
     let table = Table::new(
         rows,
         [
@@ -904,7 +941,8 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = detail_block.inner(detail);
     frame.render_widget(detail_block, detail);
     frame.render_widget(
-        Paragraph::new(Text::from(raw).fg(SUBTEXT)).wrap(Wrap { trim: false }),
+        Paragraph::new(Text::from(app.selected_json().unwrap_or_default()).fg(SUBTEXT))
+            .wrap(Wrap { trim: false }),
         inner,
     );
 }
@@ -931,6 +969,11 @@ fn draw_help(frame: &mut Frame, app: &App) {
         key("r", "Refresh everything now"),
         key("j k ↑ ↓", "Move through logs (PgUp/PgDn, g/G)"),
         key("f", "Logs: errors only"),
+        key(
+            "enter",
+            "Logs: the selected event alone, borderless (esc back)",
+        ),
+        key("y", "Logs: copy the selected event's JSON"),
         key("q", "Quit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1142,5 +1185,23 @@ mod tests {
         println!("{screen}");
         assert!(screen.contains("login") && screen.contains("Behind Cloudflare Access"));
         assert_eq!(app.health().0, 100);
+    }
+
+    #[test]
+    fn full_event_view_has_no_borders_and_scrolls() {
+        let mut app = sample();
+        app.tab = Tab::Logs;
+        app.full_event = true;
+        let screen = render(&mut app);
+        let body: Vec<&str> = screen.lines().skip(4).take(6).collect();
+        println!("{}", body.join("\n"));
+        assert!(
+            body.iter().all(|line| !line.contains('│')),
+            "borders would be copied"
+        );
+        assert!(screen.contains("\"level\": \"error\""));
+        app.scroll = 1000;
+        render(&mut app);
+        assert_eq!(app.scroll, 0, "scroll stops at the end of a short event");
     }
 }

@@ -33,19 +33,23 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
     ("Missing page", "/portfolio/zaws-health-check", 404),
 ];
 
-/// Every probe is a real page render on the Worker and counts toward the daily request limit:
+/// Every probe is a real page render on the Worker and counts toward its requests and CPU time:
 /// six pages every 5 minutes is about 1,700 requests a day per environment. `r` probes now.
 pub const PROBE_EVERY_SECS: u64 = 300;
 
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;
 
-// Workers Free and D1 Free limits. Daily ones reset at 00:00 UTC.
-pub const WORKER_REQUESTS_PER_DAY: f64 = 100_000.0;
-pub const WORKER_CPU_MS: f64 = 10.0;
-pub const D1_ROWS_READ_PER_DAY: f64 = 5_000_000.0;
-pub const D1_ROWS_WRITTEN_PER_DAY: f64 = 100_000.0;
-pub const D1_STORAGE_BYTES: f64 = 5_000_000_000.0;
+// Workers Paid: usage included each month, account-wide, before overage is billed.
+// Months here are calendar months in UTC, which may not match the billing cycle.
+pub const INCLUDED_REQUESTS: f64 = 10_000_000.0;
+pub const INCLUDED_CPU_MS: f64 = 30_000_000.0;
+pub const INCLUDED_D1_ROWS_READ: f64 = 25_000_000_000.0;
+pub const INCLUDED_D1_ROWS_WRITTEN: f64 = 50_000_000.0;
+pub const INCLUDED_D1_STORAGE_BYTES: f64 = 5_000_000_000.0;
+
+/// CPU bars fill at this many milliseconds. The Paid limit (30 s per request) would leave them empty.
+pub const CPU_SCALE_MS: f64 = 100.0;
 
 pub const KEYCHAIN_SERVICE: &str = "zaws-cloudflare-cli";
 

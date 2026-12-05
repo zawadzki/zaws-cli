@@ -7,7 +7,8 @@ use ratatui::widgets::TableState;
 
 use crate::cf::{Cloud, LogEvent};
 use crate::config::{
-    CHECKS, D1_ROWS_READ_PER_DAY, D1_ROWS_WRITTEN_PER_DAY, ENVS, SLOW_MS, WORKER_REQUESTS_PER_DAY,
+    CHECKS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
+    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, SLOW_MS,
 };
 use crate::health::Probe;
 
@@ -164,28 +165,22 @@ impl App {
                 score -= 10;
                 reasons.push(format!("{:.1}% errors", rate * 100.0));
             }
+            // Past the included amounts the Paid plan bills overage; nothing stops working.
+            let m = &cloud.month;
             let quota = [
-                (
-                    cloud.account_requests_today / WORKER_REQUESTS_PER_DAY,
-                    "requests",
-                ),
-                (
-                    prod.d1
-                        .as_ref()
-                        .map_or(0.0, |d| d.rows_read_today / D1_ROWS_READ_PER_DAY),
-                    "D1 reads",
-                ),
-                (
-                    prod.d1
-                        .as_ref()
-                        .map_or(0.0, |d| d.rows_written_today / D1_ROWS_WRITTEN_PER_DAY),
-                    "D1 writes",
-                ),
+                (m.requests / INCLUDED_REQUESTS, "requests"),
+                (m.cpu_ms / INCLUDED_CPU_MS, "CPU time"),
+                (m.d1_rows_read / INCLUDED_D1_ROWS_READ, "D1 reads"),
+                (m.d1_rows_written / INCLUDED_D1_ROWS_WRITTEN, "D1 writes"),
+                (m.d1_storage_bytes / INCLUDED_D1_STORAGE_BYTES, "D1 storage"),
             ];
             for (used, what) in quota {
                 if used > 0.8 {
                     score -= 10;
-                    reasons.push(format!("{what} at {:.0}% of the daily limit", used * 100.0));
+                    reasons.push(format!(
+                        "{what} at {:.0}% of the monthly included",
+                        used * 100.0
+                    ));
                 }
             }
         }

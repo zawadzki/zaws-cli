@@ -12,8 +12,8 @@ use ratatui::widgets::{
 use crate::app::{App, Tab, is_error};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
-    CHECKS, D1_ROWS_READ_PER_DAY, D1_ROWS_WRITTEN_PER_DAY, D1_STORAGE_BYTES, ENVS,
-    KEYCHAIN_SERVICE, SLOW_MS, WORKER_CPU_MS, WORKER_REQUESTS_PER_DAY,
+    CHECKS, CPU_SCALE_MS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
+    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, SLOW_MS,
 };
 use crate::mascot::{self, Mood};
 
@@ -90,7 +90,7 @@ fn score_color(score: u8) -> Color {
 
 pub fn short(n: f64) -> String {
     match n {
-        n if n >= 1e9 => format!("{:.1}G", n / 1e9),
+        n if n >= 1e9 => format!("{:.1}B", n / 1e9),
         n if n >= 1e6 => format!("{:.1}M", n / 1e6),
         n if n >= 1e4 => format!("{:.0}k", n / 1e3),
         n if n >= 1e3 => format!("{:.1}k", n / 1e3),
@@ -613,15 +613,15 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         frame,
         rows[2],
         "CPU p50",
-        stats.cpu_p50_ms / WORKER_CPU_MS,
-        format!("{:.1} / {WORKER_CPU_MS:.0} ms", stats.cpu_p50_ms),
+        stats.cpu_p50_ms / CPU_SCALE_MS,
+        format!("{:.1} ms", stats.cpu_p50_ms),
     );
     meter(
         frame,
         rows[3],
         "CPU p99",
-        stats.cpu_p99_ms / WORKER_CPU_MS,
-        format!("{:.1} / {WORKER_CPU_MS:.0} ms", stats.cpu_p99_ms),
+        stats.cpu_p99_ms / CPU_SCALE_MS,
+        format!("{:.1} ms", stats.cpu_p99_ms),
     );
     let deploy = match &stats.deploy {
         Some(d) => vec![
@@ -665,67 +665,59 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
 }
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
-    let inner = section(frame, area, "▤", "Free plan", "today, UTC");
+    let inner = section(frame, area, "▤", "Paid plan", "included this month, UTC");
     let Some(cloud) = cloud else {
         return no_data(frame, app, inner);
     };
-    let rows = Layout::vertical([Constraint::Length(1); 5]).split(inner);
-    let r = cloud.account_requests_today;
+    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
+    let m = &cloud.month;
+    let used = |value: f64, included: f64| format!("{} / {}", short(value), short(included));
     meter(
         frame,
         rows[0],
         "Requests",
-        r / WORKER_REQUESTS_PER_DAY,
-        format!("{} / {}", short(r), short(WORKER_REQUESTS_PER_DAY)),
+        m.requests / INCLUDED_REQUESTS,
+        used(m.requests, INCLUDED_REQUESTS),
     );
-    match &cloud.envs[app.env].d1 {
-        Some(d1) => {
-            meter(
-                frame,
-                rows[1],
-                "D1 reads",
-                d1.rows_read_today / D1_ROWS_READ_PER_DAY,
-                format!(
-                    "{} / {}",
-                    short(d1.rows_read_today),
-                    short(D1_ROWS_READ_PER_DAY)
-                ),
-            );
-            meter(
-                frame,
-                rows[2],
-                "D1 writes",
-                d1.rows_written_today / D1_ROWS_WRITTEN_PER_DAY,
-                format!(
-                    "{} / {}",
-                    short(d1.rows_written_today),
-                    short(D1_ROWS_WRITTEN_PER_DAY)
-                ),
-            );
-            meter(
-                frame,
-                rows[3],
-                "D1 size",
-                d1.size_bytes / D1_STORAGE_BYTES,
-                format!("{} / 5 GB", bytes(d1.size_bytes)),
-            );
-            fact(
-                frame,
-                rows[4],
-                "Total",
-                vec![
-                    Span::styled(format!("{} tables", d1.tables), Style::new().fg(TEXT)),
-                    muted(" · requests count the whole account"),
-                ],
-            );
-        }
-        None => fact(
-            frame,
-            rows[1],
-            "D1",
-            vec![muted("no database with this Worker's name")],
-        ),
-    }
+    meter(
+        frame,
+        rows[1],
+        "CPU ms",
+        m.cpu_ms / INCLUDED_CPU_MS,
+        used(m.cpu_ms, INCLUDED_CPU_MS),
+    );
+    meter(
+        frame,
+        rows[2],
+        "D1 reads",
+        m.d1_rows_read / INCLUDED_D1_ROWS_READ,
+        used(m.d1_rows_read, INCLUDED_D1_ROWS_READ),
+    );
+    meter(
+        frame,
+        rows[3],
+        "D1 writes",
+        m.d1_rows_written / INCLUDED_D1_ROWS_WRITTEN,
+        used(m.d1_rows_written, INCLUDED_D1_ROWS_WRITTEN),
+    );
+    meter(
+        frame,
+        rows[4],
+        "D1 size",
+        m.d1_storage_bytes / INCLUDED_D1_STORAGE_BYTES,
+        format!("{} / 5 GB", bytes(m.d1_storage_bytes)),
+    );
+    let this = match &cloud.envs[app.env].d1 {
+        Some(d1) => vec![
+            Span::styled(
+                format!("{} · {} tables", bytes(d1.size_bytes), d1.tables),
+                Style::new().fg(TEXT),
+            ),
+            muted(format!(" in {}", ENVS[app.env].script)),
+        ],
+        None => vec![muted("no database with this Worker's name")],
+    };
+    fact(frame, rows[5], "This env", this);
 }
 
 fn log_time(event: &crate::cf::LogEvent) -> String {
@@ -994,8 +986,6 @@ mod tests {
             d1: Some(D1 {
                 size_bytes: 3.2e6,
                 tables: 41,
-                rows_read_today: 812_000.0,
-                rows_written_today: 1_200.0,
             }),
             ..EnvStats::default()
         };
@@ -1004,7 +994,13 @@ mod tests {
         stats.requests_today = 980.0;
         app.update(Msg::Cloud(Box::new(Cloud {
             envs: [stats, EnvStats::default()],
-            account_requests_today: 1_340.0,
+            month: crate::cf::Month {
+                requests: 41_000.0,
+                cpu_ms: 2_300_000.0,
+                d1_rows_read: 24_000_000.0,
+                d1_rows_written: 61_000.0,
+                d1_storage_bytes: 6.4e6,
+            },
             subdomain: Some("zawdam".into()),
             problems: vec![],
         })));
@@ -1047,7 +1043,7 @@ mod tests {
             "Pages",
             "Traffic",
             "Worker zawdam-portfolio",
-            "Free plan",
+            "Paid plan",
             "Errors",
             "All clear",
             "Meta Pixel statistics failed",

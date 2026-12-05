@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::{DateTime, Duration as Span, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as Span, Timelike, Utc};
 use serde_json::{Value, json};
 
 use crate::config::ENVS;
@@ -27,8 +27,16 @@ pub struct Deploy {
 pub struct D1 {
     pub size_bytes: f64,
     pub tables: u64,
-    pub rows_read_today: f64,
-    pub rows_written_today: f64,
+}
+
+/// Month-to-date usage of the whole account, which is what the Paid plan's included amounts count.
+#[derive(Clone, Default)]
+pub struct Month {
+    pub requests: f64,
+    pub cpu_ms: f64,
+    pub d1_rows_read: f64,
+    pub d1_rows_written: f64,
+    pub d1_storage_bytes: f64,
 }
 
 #[derive(Clone, Default)]
@@ -47,8 +55,7 @@ pub struct EnvStats {
 #[derive(Clone, Default)]
 pub struct Cloud {
     pub envs: [EnvStats; 2],
-    /// Free-plan request limits count the whole account, not one Worker.
-    pub account_requests_today: f64,
+    pub month: Month,
     pub subdomain: Option<String>,
     /// Parts that failed, shown in place of their panel. One failing call does not hide the rest.
     pub problems: Vec<String>,
@@ -157,6 +164,9 @@ impl Client {
         if let Err(err) = self.d1(&mut cloud) {
             problems.push(format!("{err:#}"));
         }
+        if let Err(err) = self.month(&mut cloud) {
+            problems.push(format!("{err:#}"));
+        }
         cloud.problems = problems;
         cloud
     }
@@ -228,7 +238,6 @@ impl Client {
         }
         for row in data["today"].as_array().into_iter().flatten() {
             let requests = row["sum"]["requests"].as_f64().unwrap_or(0.0);
-            cloud.account_requests_today += requests;
             if let Some(i) = ENVS
                 .iter()
                 .position(|env| row["dimensions"]["scriptName"] == env.script)
@@ -270,50 +279,56 @@ impl Client {
             "/accounts/{}/d1/database?per_page=100",
             self.account
         ))?;
-        let mut ids = Vec::new();
+        let all = list.as_array().cloned().unwrap_or_default();
+        cloud.month.d1_storage_bytes = all.iter().filter_map(|db| db["file_size"].as_f64()).sum();
         for (i, env) in ENVS.iter().enumerate() {
-            let Some(db) = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|db| db["name"] == env.script)
-            else {
-                continue;
-            };
-            cloud.envs[i].d1 = Some(D1 {
-                size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
-                tables: db["num_tables"].as_u64().unwrap_or(0),
-                ..D1::default()
-            });
-            ids.push((i, db["uuid"].as_str().unwrap_or("").to_owned()));
+            if let Some(db) = all.iter().find(|db| db["name"] == env.script) {
+                cloud.envs[i].d1 = Some(D1 {
+                    size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
+                    tables: db["num_tables"].as_u64().unwrap_or(0),
+                });
+            }
         }
+        Ok(())
+    }
+
+    /// Requests, CPU time and D1 rows since the first of the month (UTC), for the whole account.
+    fn month(&self, cloud: &mut Cloud) -> Result<()> {
+        let now = Utc::now();
+        let first = now.date_naive().with_day(1).unwrap_or(now.date_naive());
         let query = r#"
-          query ($account: string!, $today: Date!) {
+          query ($account: string!, $start: string!, $end: string!, $first: Date!, $today: Date!) {
             viewer { accounts(filter: { accountTag: $account }) {
-              d1AnalyticsAdaptiveGroups(limit: 100, filter: { date: $today }) {
+              workers: workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: $start, datetime_leq: $end }) {
+                sum { requests cpuTimeUs }
+              }
+              d1: d1AnalyticsAdaptiveGroups(limit: 10000, filter: { date_geq: $first, date_leq: $today }) {
                 sum { rowsRead rowsWritten }
-                dimensions { databaseId }
               }
             } }
           }"#;
         let data = self.graphql(
             query,
-            json!({ "account": self.account, "today": Utc::now().date_naive().to_string() }),
+            json!({
+                "account": self.account,
+                "start": first.and_hms_opt(0, 0, 0).unwrap().and_utc().to_rfc3339(),
+                "end": now.to_rfc3339(),
+                "first": first.to_string(),
+                "today": now.date_naive().to_string(),
+            }),
         )?;
-        for row in data["d1AnalyticsAdaptiveGroups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            for (i, id) in &ids {
-                if row["dimensions"]["databaseId"] == id.as_str()
-                    && let Some(d1) = cloud.envs[*i].d1.as_mut()
-                {
-                    d1.rows_read_today += row["sum"]["rowsRead"].as_f64().unwrap_or(0.0);
-                    d1.rows_written_today += row["sum"]["rowsWritten"].as_f64().unwrap_or(0.0);
-                }
-            }
-        }
+        let total = |set: &str, field: &str| -> f64 {
+            data[set]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["sum"][field].as_f64())
+                .sum()
+        };
+        cloud.month.requests = total("workers", "requests");
+        cloud.month.cpu_ms = total("workers", "cpuTimeUs") / 1000.0;
+        cloud.month.d1_rows_read = total("d1", "rowsRead");
+        cloud.month.d1_rows_written = total("d1", "rowsWritten");
         Ok(())
     }
 

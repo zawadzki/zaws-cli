@@ -2,9 +2,9 @@
 
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
-- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt` and a missing page (expects 404) every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its daily limit (about 1,700 a day per environment); `r` probes at once.
-- **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 against the 10 ms free-plan limit, and the latest deployment.
-- **Free plan**: today's Worker requests (whole account), D1 rows read and written, and D1 storage against the free limits.
+- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt` and a missing page (expects 404) every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,700 requests a day per environment); `r` probes at once.
+- **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
+- **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the last 24 hours of Workers Logs, newest first, with the full event below. `f` shows errors only.
 - A health score from 0 to 100, and a small cloud whose weather follows it.
 

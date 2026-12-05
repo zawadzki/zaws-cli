@@ -1,7 +1,5 @@
 # zaws-cli
 
-Part of the zaws family with `zaws-cms`, the portfolio's Payload CMS.
-
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
 - **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt` and a missing page (expects 404) every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,700 requests a day per environment); `r` probes at once.

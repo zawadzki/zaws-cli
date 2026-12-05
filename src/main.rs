@@ -1,7 +1,8 @@
 //! zaws: a terminal dashboard for the zawdam.dev portfolio on Cloudflare.
 //!
-//! Three background workers send messages to the screen loop: page probes every 30 s,
+//! Three background workers send messages to the screen loop: page probes every 5 minutes,
 //! Cloudflare analytics every 60 s and Workers Logs every 30 s. `r` asks all of them to run now.
+//! Only the probes load the site; the other two read Cloudflare's API.
 
 mod app;
 mod cf;
@@ -59,7 +60,7 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
                 }
             }
             let _ = tx.send(Msg::Busy(false));
-            if !wait(&trigger, Duration::from_secs(30)) {
+            if !wait(&trigger, Duration::from_secs(config::PROBE_EVERY_SECS)) {
                 return;
             }
         }
@@ -116,7 +117,7 @@ fn spawn_cloud(
                     .lock()
                     .map(|mut s| s.replace(url).is_none())
                     .unwrap_or(false);
-                // Probe staging as soon as its address is known, not 30 s later.
+                // Probe staging as soon as its address is known, not at the next round.
                 if first {
                     let _ = health.send(());
                 }

@@ -33,6 +33,10 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
     ("Missing page", "/portfolio/zaws-health-check", 404),
 ];
 
+/// Every probe is a real page render on the Worker and counts toward the daily request limit:
+/// six pages every 5 minutes is about 1,700 requests a day per environment. `r` probes now.
+pub const PROBE_EVERY_SECS: u64 = 300;
+
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;
 

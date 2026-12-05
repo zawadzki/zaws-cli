@@ -321,6 +321,16 @@ fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Co
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+/// Five cells, ▮ for each fifth used, the rest ▯: the compact bar of the Worker and Errors
+/// sections. Any use shows one cell.
+fn mini_bar(ratio: f64, color: Color) -> Vec<Span<'static>> {
+    let filled = ((ratio.clamp(0.0, 1.0) * 5.0).ceil() as usize).min(5);
+    vec![
+        Span::styled("▮".repeat(filled), Style::new().fg(color)),
+        Span::styled("▯".repeat(5 - filled), Style::new().fg(SURFACE)),
+    ]
+}
+
 /// A solid bar: the used part in `color`, the rest as a dark track. Any use shows at least one cell.
 fn bar(ratio: f64, width: u16, color: Color) -> Vec<Span<'static>> {
     let width = width as usize;
@@ -649,27 +659,35 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
             muted(" today"),
         ],
     );
-    // The error bar fills at 5%, so a small rise is already visible.
-    meter(
+    // Bars fill at 5% errors and at 100 ms of CPU, so a rise shows before it is a problem.
+    let compact = |ratio: f64, value: String| {
+        let mut spans = mini_bar(ratio, level_color(ratio));
+        spans.push(Span::styled(format!("  {value}"), Style::new().fg(TEXT)));
+        spans
+    };
+    fact(
         frame,
         rows[1],
-        "Errors",
-        rate / 0.05,
-        format!("{:.2}%", rate * 100.0),
+        "Error rate",
+        compact(rate / 0.05, format!("{:.2}%", rate * 100.0)),
     );
-    meter(
+    fact(
         frame,
         rows[2],
-        "CPU p50",
-        stats.cpu_p50_ms / CPU_SCALE_MS,
-        format!("{:.1} ms", stats.cpu_p50_ms),
+        "CPU median",
+        compact(
+            stats.cpu_p50_ms / CPU_SCALE_MS,
+            format!("{:.1} ms", stats.cpu_p50_ms),
+        ),
     );
-    meter(
+    fact(
         frame,
         rows[3],
         "CPU p99",
-        stats.cpu_p99_ms / CPU_SCALE_MS,
-        format!("{:.1} ms", stats.cpu_p99_ms),
+        compact(
+            stats.cpu_p99_ms / CPU_SCALE_MS,
+            format!("{:.1} ms", stats.cpu_p99_ms),
+        ),
     );
     let deploy = match &stats.deploy {
         Some(d) => vec![
@@ -690,6 +708,12 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         None => vec![muted("none found")],
     };
     fact(frame, rows[4], "Deployed", deploy);
+    frame.render_widget(
+        Line::from(muted(format!(
+            "last 24 h · bars fill at 5% errors and {CPU_SCALE_MS:.0} ms CPU"
+        ))),
+        rows[5],
+    );
     if let Some(problem) = app.cloud.as_ref().and_then(|c| c.problems.first()) {
         let count = app.cloud.as_ref().map_or(0, |c| c.problems.len());
         let more = if count > 1 {
@@ -829,16 +853,15 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .take(inner.height as usize)
         .map(|(message, trigger, time, count)| {
-            let filled = ((*count as f64 / most) * 5.0).ceil() as usize;
             // The time is the group's latest occurrence.
-            Line::from(vec![
-                muted(format!("{time}  ")),
-                Span::styled("▮".repeat(filled), Style::new().fg(RED)),
-                Span::styled("▯".repeat(5 - filled), Style::new().fg(SURFACE)),
+            let mut spans = vec![muted(format!("{time}  "))];
+            spans.extend(mini_bar(*count as f64 / most, RED));
+            spans.extend([
                 Span::styled(format!("{count:>5}  "), Style::new().fg(TEXT)),
                 Span::styled(format!("{message}  "), Style::new().fg(TEXT)),
                 muted(trigger.to_string()),
-            ])
+            ]);
+            Line::from(spans)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);

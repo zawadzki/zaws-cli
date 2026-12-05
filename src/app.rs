@@ -53,6 +53,8 @@ pub struct App {
     pub errors_only: bool,
     pub log_table: TableState,
     pub quit: bool,
+    /// None if the bundled models could not be read; the panel then stays empty.
+    pub logo: Option<crate::logo::Logo>,
 }
 
 impl App {
@@ -73,6 +75,7 @@ impl App {
             errors_only: false,
             log_table: TableState::new().with_selected(Some(0)),
             quit: false,
+            logo: crate::logo::Logo::new().ok(),
         }
     }
 

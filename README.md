@@ -6,7 +6,7 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 - **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the last 24 hours of Workers Logs, newest first, with the full event below. `f` shows errors only.
-- A health score from 0 to 100, and a small cloud whose weather follows it.
+- A health score from 0 to 100, a small cloud whose weather follows it, and the site's 3D logo (`assets/z.glb` inside `assets/border.glb`, copied from the portfolio) turning in ASCII.
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. Staging's address comes from the account's workers.dev subdomain.
 

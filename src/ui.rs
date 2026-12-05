@@ -6,7 +6,8 @@ use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, Paragraph, Row, Sparkline, Table, Wrap,
+    Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline,
+    Table, Wrap,
 };
 
 use crate::app::{App, Tab, is_error};
@@ -15,6 +16,7 @@ use crate::config::{
     CHECKS, CPU_SCALE_MS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, SLOW_MS,
 };
+use crate::logo::Part;
 use crate::mascot::{self, Mood};
 
 const TEXT: Color = Color::Rgb(205, 214, 244);
@@ -222,20 +224,27 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 const TRACK: Color = Color::Rgb(49, 50, 68);
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    let [top, _, mid, _, bottom] = Layout::vertical([
+    let [top, mid, bottom] = Layout::vertical([
+        Constraint::Min(11),
         Constraint::Length(10),
-        Constraint::Length(1),
         Constraint::Length(9),
-        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [logo, status, pages] = Layout::horizontal([
+        Constraint::Length(30),
+        Constraint::Length(38),
         Constraint::Fill(1),
     ])
-    .areas(area.inner(ratatui::layout::Margin::new(1, 0)));
-    let columns = |area: Rect, left: Constraint, right: Constraint| -> [Rect; 2] {
-        Layout::horizontal([left, right]).spacing(3).areas(area)
+    .spacing(1)
+    .areas(top);
+    let columns = |area: Rect| -> [Rect; 2] {
+        Layout::horizontal([Constraint::Fill(1); 2])
+            .spacing(1)
+            .areas(area)
     };
-    let [status, pages] = columns(top, Constraint::Length(36), Constraint::Fill(1));
-    let [traffic, worker] = columns(mid, Constraint::Fill(1), Constraint::Fill(1));
-    let [quotas, recent] = columns(bottom, Constraint::Fill(1), Constraint::Fill(1));
+    let [traffic, worker] = columns(mid);
+    let [quotas, recent] = columns(bottom);
+    draw_logo(frame, app, logo);
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
     let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
@@ -245,24 +254,59 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     draw_recent(frame, app, recent);
 }
 
-/// A section in Mole's style: icon, title, an optional note, then a dotted rule; no box.
-/// Returns the area under the title.
+/// A section: a rounded box titled with an icon, a name and an optional note. Returns the inside.
 fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -> Rect {
-    let [head, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    let used = format!("{icon} {title} {note} ").chars().count();
-    let rule = "┈".repeat((head.width as usize).saturating_sub(used));
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled(format!("{icon} "), Style::new().fg(MAUVE)),
-            Span::styled(title.to_owned(), Style::new().fg(MAUVE).bold()),
-            Span::raw(" "),
-            muted(note.to_owned()),
-            Span::raw(if note.is_empty() { "" } else { " " }),
-            Span::styled(rule, Style::new().fg(SURFACE)),
-        ]),
-        head,
-    );
-    body
+    let mut heading = vec![
+        Span::styled(format!(" {icon} "), Style::new().fg(MAUVE)),
+        Span::styled(title.to_owned(), Style::new().fg(MAUVE).bold()),
+        Span::raw(" "),
+    ];
+    if !note.is_empty() {
+        heading.push(muted(format!("{note} ")));
+    }
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(SURFACE))
+        .padding(Padding::horizontal(1))
+        .title(Line::from(heading));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+
+/// The site's 3D logo, turning. Brightness follows the shading; the Z and its border keep their own colours.
+fn draw_logo(frame: &mut Frame, app: &App, area: Rect) {
+    let inner = section(frame, area, "◆", "zawdam.dev", "");
+    let Some(logo) = &app.logo else { return };
+    let dim = |color: Color, level: f32| match color {
+        Color::Rgb(r, g, b) => {
+            let k = 0.35 + 0.65 * level;
+            Color::Rgb(
+                (r as f32 * k) as u8,
+                (g as f32 * k) as u8,
+                (b as f32 * k) as u8,
+            )
+        }
+        other => other,
+    };
+    let lines: Vec<Line> = logo
+        .render(app.tick, inner.width as usize, inner.height as usize)
+        .into_iter()
+        .map(|row| {
+            Line::from(
+                row.into_iter()
+                    .map(|cell| match cell {
+                        Some((glyph, level, part)) => {
+                            let base = if part == Part::Z { MAUVE } else { BLUE };
+                            Span::styled(glyph.to_string(), Style::new().fg(dim(base, level)))
+                        }
+                        None => Span::raw(" "),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// A solid bar: the used part in `color`, the rest as a dark track. Any use shows at least one cell.
@@ -566,14 +610,14 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
     frame.render_widget(
         Line::from(vec![
             Span::styled(short(stats.requests), Style::new().fg(TEXT).bold()),
-            muted(" requests · "),
+            muted(" req · "),
             Span::styled(
                 short(stats.errors),
                 Style::new()
                     .fg(if stats.errors > 0.0 { RED } else { TEXT })
                     .bold(),
             ),
-            muted(format!(" errors · peak {}/h at {peak_hour}", short(peak))),
+            muted(format!(" err · peak {}/h {peak_hour}", short(peak))),
         ]),
         summary,
     );
@@ -709,10 +753,7 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
     );
     let this = match &cloud.envs[app.env].d1 {
         Some(d1) => vec![
-            Span::styled(
-                format!("{} · {} tables", bytes(d1.size_bytes), d1.tables),
-                Style::new().fg(TEXT),
-            ),
+            Span::styled(bytes(d1.size_bytes), Style::new().fg(TEXT)),
             muted(format!(" in {}", ENVS[app.env].script)),
         ],
         None => vec![muted("no database with this Worker's name")],
@@ -754,12 +795,22 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
         }
         None => return no_data(frame, app, inner),
     };
-    // Newest first, so the first event of each group is its latest.
+    // Newest first, so the first event of each group is its latest. Stack-trace lines arrive as
+    // events of their own ("at async …") and would crowd out the errors they belong to.
     let mut groups: Vec<(&str, &str, String, usize)> = Vec::new();
     for e in events.iter().filter(|e| is_error(e)) {
-        match groups.iter_mut().find(|g| g.0 == e.message) {
+        let message = e.message.lines().next().unwrap_or("").trim();
+        if message.is_empty() || message.starts_with("at ") {
+            continue;
+        }
+        match groups.iter_mut().find(|g| g.0 == message) {
             Some(group) => group.3 += 1,
-            None => groups.push((&e.message, &e.trigger, log_time(e), 1)),
+            None => groups.push((
+                message,
+                &e.trigger,
+                log_time(e).chars().take(5).collect(),
+                1,
+            )),
         }
     }
     if groups.is_empty() {
@@ -773,16 +824,16 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
     let lines: Vec<Line> = groups
         .iter()
         .take(inner.height as usize)
-        .enumerate()
-        .map(|(i, (message, trigger, time, count))| {
+        .map(|(message, trigger, time, count)| {
             let filled = ((*count as f64 / most) * 5.0).ceil() as usize;
+            // The time is the group's latest occurrence.
             Line::from(vec![
-                muted(format!("#{:<3}", i + 1)),
+                muted(format!("{time}  ")),
                 Span::styled("▮".repeat(filled), Style::new().fg(RED)),
                 Span::styled("▯".repeat(5 - filled), Style::new().fg(SURFACE)),
                 Span::styled(format!("{count:>5}  "), Style::new().fg(TEXT)),
                 Span::styled(format!("{message}  "), Style::new().fg(TEXT)),
-                muted(format!("{trigger} · {time}")),
+                muted(trigger.to_string()),
             ])
         })
         .collect();
@@ -983,10 +1034,7 @@ mod tests {
                 source: "wrangler".into(),
                 version: "0cac24b9".into(),
             }),
-            d1: Some(D1 {
-                size_bytes: 3.2e6,
-                tables: 41,
-            }),
+            d1: Some(D1 { size_bytes: 3.2e6 }),
             ..EnvStats::default()
         };
         stats.requests = stats.hourly.iter().map(|h| h.0).sum();

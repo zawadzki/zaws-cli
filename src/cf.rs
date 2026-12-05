@@ -26,7 +26,6 @@ pub struct Deploy {
 #[derive(Clone, Default)]
 pub struct D1 {
     pub size_bytes: f64,
-    pub tables: u64,
 }
 
 /// Month-to-date usage of the whole account, which is what the Paid plan's included amounts count.
@@ -285,7 +284,6 @@ impl Client {
             if let Some(db) = all.iter().find(|db| db["name"] == env.script) {
                 cloud.envs[i].d1 = Some(D1 {
                     size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
-                    tables: db["num_tables"].as_u64().unwrap_or(0),
                 });
             }
         }

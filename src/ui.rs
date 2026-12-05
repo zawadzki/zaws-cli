@@ -239,22 +239,18 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    let [top, mid, bottom] = Layout::vertical([
-        Constraint::Min(14),
-        Constraint::Length(10),
-        Constraint::Length(9),
-    ])
-    .areas(area);
+    let [top, below] = Layout::vertical([Constraint::Min(14), Constraint::Length(19)]).areas(area);
     let [status, pages] = Layout::horizontal([Constraint::Length(46), Constraint::Fill(1)])
         .spacing(1)
         .areas(top);
-    let columns = |area: Rect| -> [Rect; 2] {
-        Layout::horizontal([Constraint::Fill(1); 2])
-            .spacing(1)
-            .areas(area)
-    };
-    let [traffic, worker] = columns(mid);
-    let [quotas, recent] = columns(bottom);
+    let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
+        .spacing(1)
+        .areas(below);
+    // The columns stack independently: Worker needs fewer rows than Traffic, and Errors gets them.
+    let [traffic, quotas] =
+        Layout::vertical([Constraint::Length(10), Constraint::Fill(1)]).areas(left);
+    let [worker, recent] =
+        Layout::vertical([Constraint::Length(8), Constraint::Fill(1)]).areas(right);
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
     let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
@@ -318,20 +314,37 @@ fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Co
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// Five cells, ▮ for each fifth used, the rest ▯: the bar used everywhere. Any use shows one cell.
-fn mini_bar(ratio: f64, color: Color) -> Vec<Span<'static>> {
-    let filled = ((ratio.clamp(0.0, 1.0) * 5.0).ceil() as usize).min(5);
+/// `cells` cells, ▮ for each share used and ▯ for the rest: the bar used everywhere. Any use shows one cell.
+fn mini_bar(ratio: f64, cells: usize, color: Color) -> Vec<Span<'static>> {
+    let filled = ((ratio.clamp(0.0, 1.0) * cells as f64).ceil() as usize).min(cells);
     vec![
         Span::styled("▮".repeat(filled), Style::new().fg(color)),
-        Span::styled("▯".repeat(5 - filled), Style::new().fg(SURFACE)),
+        Span::styled("▯".repeat(cells - filled), Style::new().fg(SURFACE)),
     ]
 }
 
-/// Label, five-cell bar and value on one line, as in every section with bars.
+/// Label, bar and value on one line. The bar takes the room between them, so values line up
+/// on the right.
 fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) {
-    let mut spans = mini_bar(ratio, level_color(ratio));
-    spans.push(Span::styled(format!("  {value}"), Style::new().fg(TEXT)));
-    fact(frame, area, label, spans);
+    let [l, b, v] = Layout::horizontal([
+        Constraint::Length(10),
+        Constraint::Fill(1),
+        Constraint::Length(14),
+    ])
+    .spacing(1)
+    .areas(area);
+    frame.render_widget(
+        Line::from(Span::styled(label.to_owned(), Style::new().fg(SUBTEXT))),
+        l,
+    );
+    frame.render_widget(
+        Line::from(mini_bar(ratio, b.width as usize, level_color(ratio))),
+        b,
+    );
+    frame.render_widget(
+        Line::from(Span::styled(value, Style::new().fg(TEXT))).right_aligned(),
+        v,
+    );
 }
 
 /// Label and free text on one line, aligned with the meters.
@@ -614,7 +627,7 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
     let Some(stats) = stats else {
         return no_data(frame, app, inner);
     };
-    let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
+    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
     let rate = if stats.requests > 0.0 {
         stats.errors / stats.requests
     } else {
@@ -672,32 +685,21 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         None => vec![muted("none found")],
     };
     fact(frame, rows[4], "Deployed", deploy);
-    frame.render_widget(
-        Line::from(muted(format!(
-            "last 24 h · bars fill at 5% errors and {CPU_SCALE_MS:.0} ms CPU"
-        ))),
-        rows[5],
-    );
-    if let Some(problem) = app.cloud.as_ref().and_then(|c| c.problems.first()) {
-        let count = app.cloud.as_ref().map_or(0, |c| c.problems.len());
-        let more = if count > 1 {
-            format!(" (+{}, see ?)", count - 1)
-        } else {
-            String::new()
-        };
-        let rest = Rect {
-            height: inner.height.saturating_sub(6),
-            ..rows[6]
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!("⚠ {problem}{more}"),
-                Style::new().fg(PEACH),
-            ))
-            .wrap(Wrap { trim: true }),
-            rest,
-        );
-    }
+    // A Cloudflare problem takes the note's line; the rest are listed under ?.
+    let note = match app.cloud.as_ref().map(|c| c.problems.as_slice()) {
+        Some([first, rest @ ..]) => {
+            let more = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" (+{}, see ?)", rest.len())
+            };
+            Span::styled(format!("⚠ {first}{more}"), Style::new().fg(PEACH))
+        }
+        _ => muted(format!(
+            "24 h · full at 5% errors, {CPU_SCALE_MS:.0} ms CPU"
+        )),
+    };
+    frame.render_widget(Line::from(note), rows[5]);
 }
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
@@ -819,7 +821,7 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
         .map(|(message, trigger, time, count)| {
             // The time is the group's latest occurrence.
             let mut spans = vec![muted(format!("{time}  "))];
-            spans.extend(mini_bar(*count as f64 / most, RED));
+            spans.extend(mini_bar(*count as f64 / most, 5, RED));
             spans.extend([
                 Span::styled(format!("{count:>5}  "), Style::new().fg(TEXT)),
                 Span::styled(format!("{message}  "), Style::new().fg(TEXT)),

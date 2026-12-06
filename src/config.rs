@@ -8,6 +8,8 @@ pub struct Env {
     pub script: &'static str,
     /// Known up front for production; staging is found from the account's workers.dev subdomain.
     pub url: Option<&'static str>,
+    /// Seconds between page probes. `r` probes every environment now.
+    pub probe_every_secs: u64,
 }
 
 pub const ENVS: [Env; 2] = [
@@ -15,11 +17,13 @@ pub const ENVS: [Env; 2] = [
         name: "production",
         script: "zawdam-portfolio",
         url: Some("https://zawdam.dev"),
+        probe_every_secs: 10 * 60,
     },
     Env {
         name: "staging",
         script: "zawdam-portfolio-staging",
         url: None,
+        probe_every_secs: 5 * 60 * 60,
     },
 ];
 
@@ -37,9 +41,8 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
 
 pub const MCP_PATH: &str = "/api/mcp";
 
-/// Every probe is a real page render on the Worker and counts toward its requests and CPU time:
-/// seven every 5 minutes is about 2,000 requests a day per environment. `r` probes now.
-pub const PROBE_EVERY_SECS: u64 = 300;
+// Every probe is a real page render on the Worker and counts toward its requests and CPU time:
+// seven pages every 10 minutes is about 1,000 requests a day on production, every 5 hours about 34 on staging.
 
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;

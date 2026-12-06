@@ -1,6 +1,7 @@
 //! zaws: a terminal dashboard for the zawdam.dev portfolio on Cloudflare.
 //!
-//! Three background workers send messages to the screen loop: page probes every 5 minutes,
+//! Three background workers send messages to the screen loop: page probes (production every
+//! 10 minutes, staging every 5 hours),
 //! Cloudflare analytics every 60 s and Workers Logs every 30 s. `r` asks all of them to run now.
 //! Only the probes load the site; the other two read Cloudflare's API.
 
@@ -16,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -41,9 +42,13 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
         let agent = health::agent();
         let access = config::access_token();
         let mcp_keys: Vec<_> = ENVS.iter().map(|env| config::mcp_key(env.name)).collect();
+        let mut due = [Instant::now(); ENVS.len()];
         loop {
             let _ = tx.send(Msg::Busy(true));
             for (i, env) in ENVS.iter().enumerate() {
+                if Instant::now() < due[i] {
+                    continue;
+                }
                 let base = env
                     .url
                     .map(str::to_owned)
@@ -54,20 +59,31 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
                 } else {
                     None
                 };
-                if let Some(base) = base
-                    && tx
-                        .send(Msg::Health(
-                            i,
-                            health::probe_all(&agent, &base, token, mcp_keys[i].as_deref()),
-                        ))
-                        .is_err()
-                {
+                let Some(base) = base else {
+                    // Staging's address isn't known yet; look again shortly, not in 5 hours.
+                    due[i] = Instant::now() + Duration::from_secs(15);
+                    continue;
+                };
+                let probes = health::probe_all(&agent, &base, token, mcp_keys[i].as_deref());
+                if tx.send(Msg::Health(i, probes)).is_err() {
                     return;
                 }
+                due[i] = Instant::now() + Duration::from_secs(env.probe_every_secs);
             }
             let _ = tx.send(Msg::Busy(false));
-            if !wait(&trigger, Duration::from_secs(config::PROBE_EVERY_SECS)) {
-                return;
+            let next = due
+                .iter()
+                .min()
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            match trigger.recv_timeout(next) {
+                Ok(()) => {
+                    // Several presses of `r` become one round, of every environment.
+                    while trigger.try_recv().is_ok() {}
+                    due = [Instant::now(); ENVS.len()];
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     });

@@ -2,7 +2,7 @@
 
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
-- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 2,000 requests a day per environment); `r` probes at once.
+- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 10 minutes on production and every 5 hours on staging, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,000 requests a day on production, 34 on staging); `r` probes at once.
 - **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the last 24 hours of Workers Logs, newest first, with the event below. `f` shows errors only, `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, scrollable with `j`/`k`, for selecting with the mouse.

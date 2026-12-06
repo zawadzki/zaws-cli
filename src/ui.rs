@@ -266,11 +266,17 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Some((text, at)) if app.tick.wrapping_sub(*at) < 20 => {
             Span::styled(format!("{text} "), Style::new().fg(GREEN))
         }
+        // Each worker runs on its own clock: probes every 10 min / 5 h, Cloudflare stats every 60 s.
         _ => muted(
-            app.cloud_at
-                .or(app.checked_at[0])
-                .map(|t| format!("updated {} ", ago(t)))
-                .unwrap_or_default(),
+            [
+                app.checked_at[app.env].map(|t| format!("pages {}", ago(t))),
+                app.cloud_at.map(|t| format!("stats {}", ago(t))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+                + " ",
         ),
     };
     frame.render_widget(Line::from(right).alignment(Alignment::Right), area);

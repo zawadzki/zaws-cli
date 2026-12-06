@@ -42,6 +42,8 @@ pub struct App {
     pub tab: Tab,
     pub env: usize,
     pub help: bool,
+    /// `esc` asks before quitting.
+    pub confirm_quit: bool,
     pub tick: u64,
     pub busy: i32,
     pub checks: [Vec<Check>; 2],
@@ -69,6 +71,7 @@ impl App {
             tab: Tab::Overview,
             env: 0,
             help: false,
+            confirm_quit: false,
             tick: 0,
             busy: 0,
             checks: [checks(), checks()],

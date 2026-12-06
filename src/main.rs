@@ -211,6 +211,11 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         app.help = false;
         return;
     }
+    if app.confirm_quit {
+        app.confirm_quit = false;
+        app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
+        return;
+    }
     if app.full_event {
         match code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = false,
@@ -225,7 +230,8 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         return;
     }
     match code {
-        KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Esc => app.confirm_quit = true,
         KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         KeyCode::Tab | KeyCode::BackTab => {

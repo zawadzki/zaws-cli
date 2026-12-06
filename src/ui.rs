@@ -50,6 +50,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help {
         draw_help(frame, app);
     }
+    if app.confirm_quit {
+        draw_confirm_quit(frame);
+    }
+}
+
+fn draw_confirm_quit(frame: &mut Frame) {
+    let [popup] = Layout::horizontal([Constraint::Length(34)])
+        .flex(Flex::Center)
+        .areas(frame.area());
+    let [popup] = Layout::vertical([Constraint::Length(5)])
+        .flex(Flex::Center)
+        .areas(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled("Quit zaws-cli?", Style::new().fg(TEXT).bold())),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("y", Style::new().fg(MAUVE)),
+                muted(" / "),
+                Span::styled("enter", Style::new().fg(MAUVE)),
+                muted(" quit · any key stays"),
+            ]),
+        ])
+        .alignment(Alignment::Center)
+        .block(panel("Quit", "×").border_style(Style::new().fg(MAUVE))),
+        popup,
+    );
 }
 
 fn panel(title: &str, icon: &str) -> Block<'static> {
@@ -974,7 +1002,7 @@ fn draw_help(frame: &mut Frame, app: &App) {
             "Logs: the selected event alone, borderless (esc back)",
         ),
         key("y", "Logs: copy the selected event's JSON"),
-        key("q", "Quit"),
+        key("q", "Quit (esc asks first)"),
         Line::from(""),
         Line::from(Span::styled(
             "  Cloudflare access",
@@ -1129,6 +1157,14 @@ mod tests {
             .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn esc_asks_before_quitting() {
+        let mut app = sample();
+        assert!(!render(&mut app).contains("Quit zaws-cli?"));
+        app.confirm_quit = true;
+        assert!(render(&mut app).contains("Quit zaws-cli?"));
     }
 
     #[test]

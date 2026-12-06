@@ -40,6 +40,7 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
     thread::spawn(move || {
         let agent = health::agent();
         let access = config::access_token();
+        let mcp_keys: Vec<_> = ENVS.iter().map(|env| config::mcp_key(env.name)).collect();
         loop {
             let _ = tx.send(Msg::Busy(true));
             for (i, env) in ENVS.iter().enumerate() {
@@ -55,7 +56,10 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
                 };
                 if let Some(base) = base
                     && tx
-                        .send(Msg::Health(i, health::probe_all(&agent, &base, token)))
+                        .send(Msg::Health(
+                            i,
+                            health::probe_all(&agent, &base, token, mcp_keys[i].as_deref()),
+                        ))
                         .is_err()
                 {
                     return;

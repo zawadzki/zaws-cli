@@ -31,10 +31,14 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
     ("sitemap.xml", "/sitemap.xml", 200),
     ("llms.txt", "/llms.txt", 200),
     ("Missing page", "/portfolio/zaws-health-check", 404),
+    // Probed with an MCP `tools/list` call; see `health::probe_all`. 401 without a key.
+    ("MCP", MCP_PATH, 200),
 ];
 
+pub const MCP_PATH: &str = "/api/mcp";
+
 /// Every probe is a real page render on the Worker and counts toward its requests and CPU time:
-/// six pages every 5 minutes is about 1,700 requests a day per environment. `r` probes now.
+/// seven every 5 minutes is about 2,000 requests a day per environment. `r` probes now.
 pub const PROBE_EVERY_SECS: u64 = 300;
 
 /// A probe slower than this counts as slow.
@@ -86,6 +90,15 @@ pub fn access_token() -> Option<(String, String)> {
         pick("CF_ACCESS_CLIENT_ID", "access-id")?,
         pick("CF_ACCESS_CLIENT_SECRET", "access-secret")?,
     ))
+}
+
+/// A portfolio MCP API key (Payload → Accounts → API keys) for one environment, from
+/// ZAWS_MCP_KEY_PRODUCTION / ZAWS_MCP_KEY_STAGING or the Keychain item `zaws-cloudflare-cli-mcp-<env>`.
+pub fn mcp_key(env: &str) -> Option<String> {
+    std::env::var(format!("ZAWS_MCP_KEY_{}", env.to_uppercase()))
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| keychain(&format!("{KEYCHAIN_SERVICE}-mcp-{env}")))
 }
 
 pub fn account_id() -> Option<String> {

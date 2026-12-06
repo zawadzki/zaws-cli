@@ -2,7 +2,7 @@
 
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
-- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt` and a missing page (expects 404) every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,700 requests a day per environment); `r` probes at once.
+- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 5 minutes, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 2,000 requests a day per environment); `r` probes at once.
 - **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the last 24 hours of Workers Logs, newest first, with the event below. `f` shows errors only, `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, scrollable with `j`/`k`, for selecting with the mouse.
@@ -18,6 +18,17 @@ security add-generic-password -s zaws-cloudflare-cli-access-secret -a cloudflare
 ```
 
 Or set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The token is sent only to staging.
+
+## MCP check
+
+The **MCP** row POSTs a `tools/list` call to `/api/mcp`. Without a key it expects 401 (the endpoint is up and refuses strangers). With an API key (portfolio admin → **Accounts → API keys**) it expects a tool list, so it also catches a broken key or plugin. Keys are per environment:
+
+```sh
+security add-generic-password -s zaws-cloudflare-cli-mcp-production -a cloudflare -w
+security add-generic-password -s zaws-cloudflare-cli-mcp-staging -a cloudflare -w
+```
+
+Or set `ZAWS_MCP_KEY_PRODUCTION` and `ZAWS_MCP_KEY_STAGING`. Each key is sent only to its own environment.
 
 ## Run
 

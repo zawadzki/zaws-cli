@@ -535,7 +535,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             ])
             .wrap(Wrap { trim: true }),
             Rect {
-                y: rows[6].y + 1,
+                y: rows[CHECKS.len()].y + 1,
                 height: 2,
                 ..rows[6]
             },
@@ -996,6 +996,20 @@ fn draw_help(frame: &mut Frame, app: &App) {
         )),
         Line::from(muted(
             "  CLOUDFLARE_ACCOUNT_ID is needed only if the token sees several accounts.",
+        )),
+        Line::from(""),
+        Line::from(Span::styled("  MCP check", Style::new().fg(MAUVE).bold())),
+        Line::from(muted(
+            "  Without a key /api/mcp should refuse (401). With a portfolio API key it",
+        )),
+        Line::from(muted(
+            "  must list its tools. Per environment (production, staging):",
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  security add-generic-password -s {KEYCHAIN_SERVICE}-mcp-production -a cloudflare -w"
+            ),
+            Style::new().fg(TEXT),
         )),
     ];
     if let Some(why) = &app.no_cloud {

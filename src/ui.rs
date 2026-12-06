@@ -234,7 +234,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys: &[(&str, &str)] = match app.tab {
         Tab::Overview => &[
-            ("e", "environment"),
+            ("e", "env"),
             ("r", "refresh"),
             ("tab", "logs"),
             ("?", "help"),
@@ -246,7 +246,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("enter", "full event"),
             ("y", "copy"),
             ("f", "errors only"),
-            ("e", "environment"),
+            ("e", "env"),
             ("r", "refresh"),
             ("?", "help"),
             ("q", "quit"),
@@ -260,7 +260,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(*key, Style::new().fg(MAUVE)));
         spans.push(muted(format!(" {what}")));
     }
-    frame.render_widget(Line::from(spans), area);
     // A notice such as "Copied" shows for about two seconds in place of the refresh time.
     let right = match &app.notice {
         Some((text, at)) if app.tick.wrapping_sub(*at) < 20 => {
@@ -279,7 +278,14 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 + " ",
         ),
     };
-    frame.render_widget(Line::from(right).alignment(Alignment::Right), area);
+    // The keys stop where the times start, so a narrow terminal cuts them off instead of overlapping.
+    let [keys_area, right_area] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(right.width() as u16),
+    ])
+    .areas(area);
+    frame.render_widget(Line::from(spans), keys_area);
+    frame.render_widget(Line::from(right), right_area);
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
@@ -599,41 +605,34 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
     };
     let [chart_area, summary] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
-    // Bars take a whole number of columns each, and the scale sits right after them.
-    let per = (chart_area.width.saturating_sub(7) / stats.hourly.len() as u16).max(1);
-    let [bars_area, scale] = Layout::horizontal([
-        Constraint::Length(per * stats.hourly.len() as u16),
-        Constraint::Length(6),
-    ])
-    .spacing(1)
-    .areas(chart_area);
+    let [bars_area, scale] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(6)])
+        .spacing(1)
+        .areas(chart_area);
+    // One slot per hour, sharing the width, so the bars reach the scale whatever the width.
+    let slots = Layout::horizontal(vec![Constraint::Fill(1); stats.hourly.len()])
+        .spacing(1)
+        .split(bars_area);
 
     let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max);
-    // Thin bars coloured by height, red where the hour had errors, like a CPU meter.
-    let bars: Vec<Bar> = stats
-        .hourly
-        .iter()
-        .map(|&(requests, errors)| {
-            let share = requests / top;
-            let color = match () {
-                _ if errors > 0.0 => RED,
-                _ if share > 0.75 => MAUVE,
-                _ if share > 0.4 => LAVENDER,
-                _ => BLUE,
-            };
-            Bar::new(requests as u64)
-                .style(Style::new().fg(color))
-                .text_value(String::new())
-        })
-        .collect();
-    frame.render_widget(
-        BarChart::default()
-            .data(BarGroup::new(bars))
-            .bar_width(per.saturating_sub(1).max(1))
-            .bar_gap(u16::from(per > 1))
-            .max(top as u64),
-        bars_area,
-    );
+    // Bars coloured by height, red where the hour had errors, like a CPU meter.
+    for (&(requests, errors), slot) in stats.hourly.iter().zip(slots.iter()) {
+        let share = requests / top;
+        let color = match () {
+            _ if errors > 0.0 => RED,
+            _ if share > 0.75 => MAUVE,
+            _ if share > 0.4 => LAVENDER,
+            _ => BLUE,
+        };
+        frame.render_widget(
+            BarChart::default()
+                .data(BarGroup::new([Bar::new(requests as u64)
+                    .style(Style::new().fg(color))
+                    .text_value(String::new())]))
+                .bar_width(slot.width.max(1))
+                .max(top as u64),
+            *slot,
+        );
+    }
     let mid = scale.height / 2;
     for (row, text) in [
         (0, short(top)),
@@ -641,7 +640,7 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
         (scale.height.saturating_sub(1), "0".into()),
     ] {
         frame.render_widget(
-            Line::from(muted(text)),
+            Line::from(muted(text)).alignment(Alignment::Right),
             Rect {
                 y: scale.y + row,
                 height: 1,

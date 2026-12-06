@@ -14,7 +14,7 @@ use crate::app::{App, Tab, is_error};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
     CHECKS, CPU_SCALE_MS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
-    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, SLOW_MS,
+    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, PROBE_STEPS, SLOW_MS,
 };
 use crate::logo::Part;
 
@@ -204,10 +204,12 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
         Tab::Overview => &[
             ("e", "environment"),
             ("r", "refresh"),
+            ("p", &probe),
             ("tab", "logs"),
             ("?", "help"),
             ("q", "quit"),
@@ -952,7 +954,7 @@ fn draw_help(frame: &mut Frame, app: &App) {
     let [popup] = Layout::horizontal([Constraint::Length(92)])
         .flex(Flex::Center)
         .areas(area);
-    let [popup] = Layout::vertical([Constraint::Length(36)])
+    let [popup] = Layout::vertical([Constraint::Length(37)])
         .flex(Flex::Center)
         .areas(popup);
     frame.render_widget(Clear, popup);
@@ -967,6 +969,7 @@ fn draw_help(frame: &mut Frame, app: &App) {
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
         key("r", "Refresh everything now"),
+        key("p", "Page probe interval for this environment: 1m to 5h"),
         key("j k ↑ ↓", "Move through logs (PgUp/PgDn, g/G)"),
         key("f", "Logs: errors only"),
         key(

@@ -41,6 +41,8 @@ pub struct Check {
 pub struct App {
     pub tab: Tab,
     pub env: usize,
+    /// Index into `PROBE_STEPS`, per environment.
+    pub probe_step: [usize; 2],
     pub help: bool,
     pub tick: u64,
     pub busy: i32,
@@ -68,6 +70,7 @@ impl App {
         App {
             tab: Tab::Overview,
             env: 0,
+            probe_step: [crate::config::PROBE_STEP; 2],
             help: false,
             tick: 0,
             busy: 0,

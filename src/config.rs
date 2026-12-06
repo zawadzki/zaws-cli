@@ -34,8 +34,17 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
 ];
 
 /// Every probe is a real page render on the Worker and counts toward its requests and CPU time:
-/// six pages every 5 minutes is about 1,700 requests a day per environment. `r` probes now.
-pub const PROBE_EVERY_SECS: u64 = 300;
+/// six pages every 5 minutes is about 1,700 requests a day per environment. `r` probes now,
+/// `p` steps through these intervals.
+pub const PROBE_STEPS: [(u64, &str); 5] = [
+    (60, "1m"),
+    (300, "5m"),
+    (600, "10m"),
+    (3600, "1h"),
+    (18000, "5h"),
+];
+/// The interval zaws starts with: 5 minutes.
+pub const PROBE_STEP: usize = 1;
 
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;

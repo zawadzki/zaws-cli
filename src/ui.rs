@@ -277,18 +277,25 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    let [top, below] = Layout::vertical([Constraint::Min(14), Constraint::Length(19)]).areas(area);
-    let [status, pages] = Layout::horizontal([Constraint::Length(46), Constraint::Fill(1)])
-        .spacing(1)
-        .areas(top);
+    let [top, traffic] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(10)]).areas(area);
     let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
         .spacing(1)
-        .areas(below);
-    // The columns stack independently: Worker needs fewer rows than Traffic, and Errors gets them.
-    let [traffic, quotas] =
-        Layout::vertical([Constraint::Length(10), Constraint::Fill(1)]).areas(left);
-    let [worker, recent] =
-        Layout::vertical([Constraint::Length(8), Constraint::Fill(1)]).areas(right);
+        .areas(top);
+    // The columns stack independently: Pages fits its rows, and Status and Errors take the rest.
+    let [status, quotas] =
+        Layout::vertical([Constraint::Min(14), Constraint::Length(8)]).areas(left);
+    let locked = app.checks[app.env]
+        .iter()
+        .any(|c| c.last.as_ref().is_some_and(|p| p.locked));
+    // One row per check, plus the two-line Access note under a blank row when locked.
+    let pages_height = CHECKS.len() as u16 + 2 + if locked { 3 } else { 0 };
+    let [pages, worker, recent] = Layout::vertical([
+        Constraint::Length(pages_height),
+        Constraint::Length(8),
+        Constraint::Fill(1),
+    ])
+    .areas(right);
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
     let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
@@ -489,7 +496,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
     let locked = checks
         .iter()
         .any(|c| c.last.as_ref().is_some_and(|p| p.locked));
-    let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
+    let rows = Layout::vertical(vec![Constraint::Length(1); CHECKS.len()]).split(inner);
     for ((check, &(label, _, _)), row) in checks.iter().zip(CHECKS).zip(rows.iter()) {
         let [name, code, time, spark] = Layout::horizontal([
             Constraint::Length(16),
@@ -563,9 +570,9 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             ])
             .wrap(Wrap { trim: true }),
             Rect {
-                y: rows[CHECKS.len()].y + 1,
+                y: rows[CHECKS.len() - 1].y + 2,
                 height: 2,
-                ..rows[6]
+                ..rows[CHECKS.len() - 1]
             },
         );
     }

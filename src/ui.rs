@@ -245,8 +245,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("y", "copy"),
             ("f", "errors only"),
             ("p", "probes"),
-            ("e", "env"),
-            ("r", "refresh"),
             ("?", "help"),
             ("q", "quit"),
         ],

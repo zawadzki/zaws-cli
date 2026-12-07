@@ -241,13 +241,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("q", "quit"),
         ],
         Tab::Logs if app.full_event => &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")],
-        Tab::Logs => &[
-            ("y", "copy"),
-            ("f", "errors only"),
-            ("p", "probes"),
-            ("?", "help"),
-            ("q", "quit"),
-        ],
+        Tab::Logs => &[("y", "copy"), ("f", "errors only"), ("p", "probes")],
     };
     let mut spans = vec![Span::raw(" ")];
     for (i, (key, what)) in keys.iter().enumerate() {

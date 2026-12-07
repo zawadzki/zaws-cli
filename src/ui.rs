@@ -242,8 +242,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         ],
         Tab::Logs if app.full_event => &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")],
         Tab::Logs => &[
-            ("j/k", "select"),
-            ("enter", "full event"),
             ("y", "copy"),
             ("f", "errors only"),
             ("p", "probes"),

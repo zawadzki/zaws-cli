@@ -246,6 +246,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("enter", "full event"),
             ("y", "copy"),
             ("f", "errors only"),
+            ("p", "probes"),
             ("e", "env"),
             ("r", "refresh"),
             ("?", "help"),
@@ -918,6 +919,11 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         "all levels"
     };
+    let filter = if app.hide_probes {
+        format!("{filter} · our probes hidden")
+    } else {
+        format!("{filter} · with our probes")
+    };
     let block = panel(
         &format!(
             "Workers Logs · {} · last 24 hours · {filter}",
@@ -1009,6 +1015,7 @@ fn draw_help(frame: &mut Frame, app: &App) {
         key("r", "Refresh everything now"),
         key("j k ↑ ↓", "Move through logs (PgUp/PgDn, g/G)"),
         key("f", "Logs: errors only"),
+        key("p", "Logs: show or hide our own page probes"),
         key(
             "enter",
             "Logs: the selected event alone, borderless (esc back)",

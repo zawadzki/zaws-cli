@@ -1,6 +1,6 @@
 //! Everything the screen shows, updated from the background workers' messages.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use ratatui::widgets::TableState;
@@ -8,7 +8,7 @@ use ratatui::widgets::TableState;
 use crate::cf::{Cloud, LogEvent};
 use crate::config::{
     CHECKS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
-    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, SLOW_MS,
+    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
 };
 use crate::health::Probe;
 
@@ -53,6 +53,8 @@ pub struct App {
     pub no_cloud: Option<String>,
     pub logs: [Option<Result<Vec<LogEvent>, String>>; 2],
     pub errors_only: bool,
+    /// Hide our own page probes and anything they logged. On by default.
+    pub hide_probes: bool,
     pub log_table: TableState,
     /// The selected event shown alone, without borders, so it can be selected with the mouse.
     pub full_event: bool,
@@ -81,6 +83,7 @@ impl App {
             no_cloud: None,
             logs: [None, None],
             errors_only: false,
+            hide_probes: true,
             log_table: TableState::new().with_selected(Some(0)),
             full_event: false,
             scroll: 0,
@@ -128,10 +131,25 @@ impl App {
     /// Events of the selected environment after the level filter.
     pub fn visible_logs(&self) -> Vec<&LogEvent> {
         match &self.logs[self.env] {
-            Some(Ok(events)) => events
-                .iter()
-                .filter(|e| !self.errors_only || is_error(e))
-                .collect(),
+            Some(Ok(events)) => {
+                // Only the request event carries the user agent; its log lines share the request ID.
+                let probes: HashSet<&str> = events
+                    .iter()
+                    .filter(|e| is_probe(e))
+                    .filter_map(|e| e.raw["$metadata"]["requestId"].as_str())
+                    .collect();
+                events
+                    .iter()
+                    .filter(|e| !self.errors_only || is_error(e))
+                    .filter(|e| {
+                        !self.hide_probes
+                            || !(is_probe(e)
+                                || e.raw["$metadata"]["requestId"]
+                                    .as_str()
+                                    .is_some_and(|id| probes.contains(id)))
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -214,9 +232,39 @@ impl App {
     }
 }
 
+pub fn is_probe(event: &LogEvent) -> bool {
+    event.raw["$workers"]["event"]["request"]["headers"]["user-agent"] == PROBE_USER_AGENT
+}
+
 pub fn is_error(event: &LogEvent) -> bool {
     matches!(event.level.as_str(), "error" | "fatal")
         || event.raw["$workers"]["outcome"]
             .as_str()
             .is_some_and(|o| o != "ok")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hides_our_probes_and_their_log_lines() {
+        let event = |id: &str, ua: Option<&str>| {
+            let mut raw = json!({ "$metadata": { "requestId": id, "level": "info" } });
+            if let Some(ua) = ua {
+                raw["$workers"]["event"]["request"]["headers"]["user-agent"] = json!(ua);
+            }
+            LogEvent::from(&raw)
+        };
+        let mut app = App::new();
+        app.logs[0] = Some(Ok(vec![
+            event("probe", Some(PROBE_USER_AGENT)),
+            event("probe", None), // a console line inside the probe's request
+            event("visit", Some("Mozilla/5.0")),
+        ]));
+        assert_eq!(app.visible_logs().len(), 1);
+        app.hide_probes = false;
+        assert_eq!(app.visible_logs().len(), 3);
+    }
 }

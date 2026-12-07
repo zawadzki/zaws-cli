@@ -58,6 +58,9 @@ pub const INCLUDED_D1_STORAGE_BYTES: f64 = 5_000_000_000.0;
 /// CPU bars fill at this many milliseconds. The Paid limit (30 s per request) would leave them empty.
 pub const CPU_SCALE_MS: f64 = 100.0;
 
+/// Sent with every page probe, so Workers Logs can tell our probes from visitors.
+pub const PROBE_USER_AGENT: &str = "zaws-cloudflare-cli health check";
+
 pub const KEYCHAIN_SERVICE: &str = "zaws-cloudflare-cli";
 
 /// The token comes from CLOUDFLARE_API_TOKEN, or from the macOS Keychain so it never sits in a file.

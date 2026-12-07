@@ -251,6 +251,10 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
             app.errors_only = !app.errors_only;
             app.log_table.select(Some(0));
         }
+        KeyCode::Char('p') => {
+            app.hide_probes = !app.hide_probes;
+            app.log_table.select(Some(0));
+        }
         KeyCode::Char('r') => refresh.iter().for_each(|go| {
             let _ = go.send(());
         }),

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::{CHECKS, MCP_PATH};
+use crate::config::{CHECKS, MCP_PATH, PROBE_USER_AGENT};
 
 #[derive(Clone)]
 pub struct Probe {
@@ -30,7 +30,7 @@ pub fn agent() -> ureq::Agent {
         // A redirect is an answer worth seeing (a login wall, a moved page), not something to follow.
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent("zaws-cloudflare-cli health check")
+        .user_agent(PROBE_USER_AGENT)
         .build()
         .into()
 }

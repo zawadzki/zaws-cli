@@ -14,7 +14,7 @@ use crate::app::{App, Tab, is_error};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
     CHECKS, CPU_SCALE_MS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
-    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, SLOW_MS,
+    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, LOG_LIMIT, SLOW_MS,
 };
 use crate::logo::Part;
 
@@ -815,12 +815,27 @@ fn level_style(level: &str) -> Style {
     }
 }
 
+/// What the fetched events cover: 24 hours, or less when the query hit its limit.
+fn log_span(app: &App) -> String {
+    match &app.logs[app.env] {
+        Some(events) if events.len() >= LOG_LIMIT => {
+            let since = events.last().map(log_time).unwrap_or_default();
+            format!(
+                "newest {} · since {}",
+                events.len(),
+                &since[..since.len().min(5)]
+            )
+        }
+        _ => "last 24 h".into(),
+    }
+}
+
 /// Errors grouped by message, most frequent first, as a ranked list with mini-bars.
 fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
     let error = &app.logs_error[app.env];
     let note = match (error, &app.logs[app.env]) {
-        (Some(err), Some(_)) => format!("last 24 h, by message · ⚠ {err}"),
-        _ => "last 24 h, by message".into(),
+        (Some(err), Some(_)) => format!("{}, by message · ⚠ {err}", log_span(app)),
+        _ => format!("{}, by message", log_span(app)),
     };
     let inner = section(frame, area, "⚠", "Errors", &note);
     let events = match (&app.logs[app.env], error) {
@@ -915,8 +930,9 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let mut block = panel(
         &format!(
-            "Workers Logs · {} · last 24 hours · {filter}",
-            app.env_name()
+            "Workers Logs · {} · {} · {filter}",
+            app.env_name(),
+            log_span(app)
         ),
         "≡",
     );
@@ -1348,5 +1364,28 @@ mod tests {
         app.update(Msg::Logs(0, Ok(vec![])));
         assert_eq!(app.full_event, before);
         assert!(render(&mut app).contains("\"message\": \"ok\""));
+    }
+
+    #[test]
+    fn a_full_log_list_shows_its_real_span() {
+        let mut app = sample();
+        let start = Utc::now() - chrono::Duration::minutes(20);
+        let events: Vec<LogEvent> = (0..LOG_LIMIT)
+            .rev()
+            .map(|i| LogEvent {
+                time: Some(start + chrono::Duration::seconds(i as i64 * 2)),
+                level: "info".into(),
+                trigger: "GET /".into(),
+                message: format!("hit {i}"),
+                raw: json!({ "n": i }),
+            })
+            .collect();
+        let since = log_time(events.last().unwrap())[..5].to_owned();
+        app.update(Msg::Logs(0, Ok(events)));
+        let overview = render(&mut app);
+        assert!(overview.contains(&format!("newest {LOG_LIMIT} · since {since}")));
+        assert!(!overview.contains("last 24 h"));
+        app.tab = Tab::Logs;
+        assert!(render(&mut app).contains(&format!("since {since}")));
     }
 }

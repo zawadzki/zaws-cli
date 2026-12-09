@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, Duration as Span, Timelike, Utc};
 use serde_json::{Value, json};
 
-use crate::config::ENVS;
+use crate::config::{ENVS, LOG_LIMIT};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 
@@ -322,7 +322,7 @@ impl Client {
         Ok(())
     }
 
-    /// The newest Workers Logs events of the last 24 hours. Cloudflare asks for the Workers
+    /// The newest `LOG_LIMIT` Workers Logs events of the last 24 hours. Cloudflare asks for the Workers
     /// Observability Write permission even for this read-only query.
     pub fn logs(&self, script: &str) -> Result<Vec<LogEvent>> {
         let now = Utc::now().timestamp_millis();
@@ -330,7 +330,7 @@ impl Client {
             "queryId": "zaws-recent-events",
             "dry": true,
             "view": "events",
-            "limit": 200,
+            "limit": LOG_LIMIT,
             "timeframe": { "from": now - 24 * 3600 * 1000, "to": now },
             "parameters": {
                 "filters": [{ "key": "$metadata.service", "operation": "eq", "type": "string", "value": script }],

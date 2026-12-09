@@ -44,6 +44,10 @@ pub const MCP_PATH: &str = "/api/mcp";
 // Every probe is a real page render on the Worker and counts toward its requests and CPU time:
 // seven pages every 10 minutes is about 1,000 requests a day on production, every 5 hours about 34 on staging.
 
+/// Workers Logs events fetched per refresh (the API allows up to 2,000). A full list covers
+/// less than 24 hours, and the titles then say so.
+pub const LOG_LIMIT: usize = 500;
+
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;
 

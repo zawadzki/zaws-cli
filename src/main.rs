@@ -14,8 +14,8 @@ mod ui;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -80,11 +80,7 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>) {
     });
 }
 
-fn spawn_cloud(
-    tx: Sender<Msg>,
-    trigger: Receiver<()>,
-    logs_trigger: Receiver<()>,
-) {
+fn spawn_cloud(tx: Sender<Msg>, trigger: Receiver<()>, logs_trigger: Receiver<()>) {
     thread::spawn(move || {
         let Some(token) = config::token() else {
             let _ = tx.send(Msg::NoCloud(

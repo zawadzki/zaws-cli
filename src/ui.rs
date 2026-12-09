@@ -1136,12 +1136,16 @@ mod tests {
     }
 
     fn render(app: &mut App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(130, 42)).unwrap();
+        render_at(app, 130, 42)
+    }
+
+    fn render_at(app: &mut App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| draw(f, app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         buffer
             .content
-            .chunks(130)
+            .chunks(w as usize)
             .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")

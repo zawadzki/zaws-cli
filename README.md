@@ -2,11 +2,17 @@
 
 A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloudflare Workers, built with [ratatui](https://ratatui.rs).
 
+![The Overview tab: status, pages, Worker stats, errors, Paid plan usage and hourly traffic](docs/screenshot.png)
+
 - **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 10 minutes on production and every 5 hours on staging, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,000 requests a day on production, 34 on staging); `r` probes at once.
-- **Traffic**: requests and errors per hour for the last 24 hours, error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
+- **Traffic**: requests per hour for the last 24 hours (an hour turns red when more than 1% of its requests failed), error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
-- **Logs**: the last 24 hours of Workers Logs, newest first, with the event below. `f` shows errors only, `p` shows or hides the app's own page probes (hidden by default; the request and anything it logged), `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, scrollable with `j`/`k`, for selecting with the mouse.
+- **Logs**: the newest 500 Workers Logs events of the last 24 hours, with the event below. When there are 500, they cover less than a day, and the titles show the real span (`newest 500 · since 13:05`). `f` shows errors only, `p` shows or hides the app's own page probes (hidden by default; the request and anything it logged), `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, for selecting with the mouse: `j`/`k` scroll, space and `PgUp`/`PgDn` page, `g`/`G` jump to the start or end. The selection stays on the same event when the list refreshes.
 - A health score from 0 to 100, shown by the site's 3D logo (`assets/z.glb` inside `assets/border.glb`, copied from the portfolio) turning in ASCII in the status colours: grey while checking, mauve and blue when all clear, yellow and peach when degraded, red when in trouble. The colours are in `logo_colors` in `src/ui.rs`.
+
+When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
+
+Small terminals drop whole panels, in this order: the logo, Traffic, Errors, Paid plan. Pages keeps its rows first. If even those don't fit, the last row says `+N more`, in red when one of the hidden checks is failing. Help scrolls with `j`/`k`.
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. They answer only on their custom domains, `zawdam.dev` and `staging.zawdam.dev`; workers.dev is off.
 
@@ -63,6 +69,6 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 ## Test
 
 ```sh
-cargo test                      # renders both tabs with sample data and checks the health score
+cargo test                      # renders both tabs with sample data at several sizes, checks the health score and keys
 cargo test -- --ignored         # also probes the live site
 ```

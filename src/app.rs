@@ -7,7 +7,7 @@ use ratatui::widgets::TableState;
 
 use crate::cf::{Cloud, EnvStats, LogEvent, Month};
 use crate::config::{
-    CHECKS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
+    CHECKS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
 };
 use crate::health::Probe;
@@ -267,7 +267,7 @@ impl App {
             if rate > 0.05 {
                 score -= 20;
                 reasons.push(format!("{:.1}% errors", rate * 100.0));
-            } else if rate > 0.01 {
+            } else if rate > ERROR_SHARE {
                 score -= 10;
                 reasons.push(format!("{:.1}% errors", rate * 100.0));
             }

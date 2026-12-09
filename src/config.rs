@@ -48,6 +48,9 @@ pub const MCP_PATH: &str = "/api/mcp";
 /// less than 24 hours, and the titles then say so.
 pub const LOG_LIMIT: usize = 500;
 
+/// A share of failed requests above this lowers health and reddens a Traffic hour.
+pub const ERROR_SHARE: f64 = 0.01;
+
 /// A probe slower than this counts as slow.
 pub const SLOW_MS: u64 = 1500;
 

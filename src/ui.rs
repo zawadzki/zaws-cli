@@ -13,8 +13,9 @@ use ratatui::widgets::{
 use crate::app::{App, Tab, is_error};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
-    CHECKS, CPU_SCALE_MS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
-    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE, LOG_LIMIT, SLOW_MS,
+    CHECKS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ,
+    INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE,
+    LOG_LIMIT, SLOW_MS,
 };
 use crate::logo::Part;
 
@@ -667,8 +668,12 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
     let Some(stats) = stats else {
         return no_data(frame, app, inner);
     };
-    let [chart_area, summary] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+    let [chart_area, axis, summary] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
     let [bars_area, scale] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(6)])
         .spacing(1)
         .areas(chart_area);
@@ -678,11 +683,11 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
         .split(bars_area);
 
     let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max);
-    // Bars coloured by height, red where the hour had errors, like a CPU meter.
+    // Bars coloured by height, red where more than ERROR_SHARE of the hour failed, like a CPU meter.
     for (&(requests, errors), slot) in stats.hourly.iter().zip(slots.iter()) {
         let share = requests / top;
         let color = match () {
-            _ if errors > 0.0 => RED,
+            _ if requests > 0.0 && errors / requests > ERROR_SHARE => RED,
             _ if share > 0.75 => MAUVE,
             _ if share > 0.4 => LAVENDER,
             _ => BLUE,
@@ -696,6 +701,18 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
                 .max(top as u64),
             *slot,
         );
+    }
+    let marks = Layout::horizontal([Constraint::Fill(1); 3]).split(Rect {
+        y: axis.y,
+        height: 1,
+        ..bars_area
+    });
+    for (text, mark, alignment) in [
+        ("-24h", marks[0], Alignment::Left),
+        ("-12h", marks[1], Alignment::Center),
+        ("now", marks[2], Alignment::Right),
+    ] {
+        frame.render_widget(Line::from(muted(text)).alignment(alignment), mark);
     }
     let mid = scale.height / 2;
     for (row, text) in [
@@ -1333,6 +1350,8 @@ mod tests {
             "Errors",
             "All clear",
             "Meta Pixel statistics failed",
+            "-24h",
+            "-12h",
         ] {
             assert!(screen.contains(text), "missing {text}");
         }

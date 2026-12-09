@@ -54,58 +54,56 @@ fn mcp_answered(body: &[u8]) -> bool {
 
 /// `access` is a Cloudflare Access service token (client ID, secret), sent only to this base.
 /// `mcp_key` is this environment's MCP API key; without one the MCP check expects a 401.
+/// Lazy: each probe runs when the caller asks for it, so results can be shown as they come.
 pub fn probe_all(
     agent: &ureq::Agent,
     base: &str,
     access: Option<&(String, String)>,
     mcp_key: Option<&str>,
-) -> Vec<Probe> {
-    CHECKS
-        .iter()
-        .map(|&(_, path, expected)| {
-            let started = Instant::now();
-            let mut locked = false;
-            let mcp = path == MCP_PATH;
-            let expected = if mcp && mcp_key.is_none() {
-                401
-            } else {
-                expected
-            };
-            let url = format!("{base}{path}");
-            let call = if mcp {
-                let mut request = with_access(agent.post(url), access)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json, text/event-stream");
-                if let Some(key) = mcp_key {
-                    request = request.header("Authorization", format!("Bearer {key}"));
-                }
-                request.send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            } else {
-                with_access(agent.get(url), access).call()
-            };
-            let result = call
-                .map_err(|err| err.to_string())
-                .and_then(|mut response| {
-                    let location = response
-                        .headers()
-                        .get("location")
-                        .and_then(|v| v.to_str().ok());
-                    locked = is_access_login(response.status().as_u16(), location);
-                    // Read the body so the time covers the whole page, not only the headers.
-                    let body = response.body_mut().read_to_vec().unwrap_or_default();
-                    let status = response.status().as_u16();
-                    if mcp && status == 200 && !mcp_answered(&body) {
-                        return Err("no tool list".into());
-                    }
-                    Ok((status, started.elapsed().as_millis() as u64))
-                });
-            Probe {
-                result,
-                expected,
-                locked,
+) -> impl Iterator<Item = Probe> {
+    CHECKS.iter().map(move |&(_, path, expected)| {
+        let started = Instant::now();
+        let mut locked = false;
+        let mcp = path == MCP_PATH;
+        let expected = if mcp && mcp_key.is_none() {
+            401
+        } else {
+            expected
+        };
+        let url = format!("{base}{path}");
+        let call = if mcp {
+            let mut request = with_access(agent.post(url), access)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            if let Some(key) = mcp_key {
+                request = request.header("Authorization", format!("Bearer {key}"));
             }
-        })
-        .collect()
+            request.send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        } else {
+            with_access(agent.get(url), access).call()
+        };
+        let result = call
+            .map_err(|err| err.to_string())
+            .and_then(|mut response| {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok());
+                locked = is_access_login(response.status().as_u16(), location);
+                // Read the body so the time covers the whole page, not only the headers.
+                let body = response.body_mut().read_to_vec().unwrap_or_default();
+                let status = response.status().as_u16();
+                if mcp && status == 200 && !mcp_answered(&body) {
+                    return Err("no tool list".into());
+                }
+                Ok((status, started.elapsed().as_millis() as u64))
+            });
+        Probe {
+            result,
+            expected,
+            locked,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -138,7 +136,8 @@ mod tests {
             "https://zawdam.dev",
             None,
             crate::config::mcp_key("production").as_deref(),
-        );
+        )
+        .collect::<Vec<_>>();
         for (probe, (label, _, _)) in probes.iter().zip(crate::config::CHECKS) {
             println!("{label:14} {:?}", probe.result);
             assert!(probe.ok(), "{label} answered {:?}", probe.result);

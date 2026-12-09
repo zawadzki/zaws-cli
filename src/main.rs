@@ -55,9 +55,12 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>) {
                 } else {
                     None
                 };
+                // One message per probe, so a hanging page does not hold back the others.
                 let probes = health::probe_all(&agent, env.url, token, mcp_keys[i].as_deref());
-                if tx.send(Msg::Health(i, probes)).is_err() {
-                    return;
+                for (n, probe) in probes.enumerate() {
+                    if tx.send(Msg::Health(i, n, probe)).is_err() {
+                        return;
+                    }
                 }
                 due[i] = Instant::now() + Duration::from_secs(env.probe_every_secs);
             }

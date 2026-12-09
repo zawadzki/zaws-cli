@@ -15,7 +15,8 @@ use crate::health::Probe;
 pub const HISTORY: usize = 60;
 
 pub enum Msg {
-    Health(usize, Vec<Probe>),
+    /// One probe's result: environment, check index, probe.
+    Health(usize, usize, Probe),
     Cloud(Box<Cloud>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
@@ -105,8 +106,8 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
-            Msg::Health(env, probes) => {
-                for (check, probe) in self.checks[env].iter_mut().zip(probes) {
+            Msg::Health(env, n, probe) => {
+                if let Some(check) = self.checks[env].get_mut(n) {
                     // A page behind the Access login is neither passing nor failing.
                     if !probe.locked {
                         check.total += 1;

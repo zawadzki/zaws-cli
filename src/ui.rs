@@ -1064,7 +1064,11 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(muted(log_time(e))),
                 Cell::from(Span::styled(e.level.clone(), level_style(&e.level))),
                 Cell::from(Span::styled(e.trigger.clone(), Style::new().fg(SUBTEXT))),
-                Cell::from(Span::styled(e.message.clone(), Style::new().fg(TEXT))),
+                // A newline would cut the row short; show the message on one line.
+                Cell::from(Span::styled(
+                    e.message.replace(['\r', '\n'], " "),
+                    Style::new().fg(TEXT),
+                )),
             ])
         })
         .collect();
@@ -1256,7 +1260,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for _ in 0..30 {
-            app.update(Msg::Health(0, probes(false)));
+            health(&mut app, 0, probes(false));
         }
         let mut stats = EnvStats {
             hourly: (0..24)
@@ -1310,6 +1314,12 @@ mod tests {
             ]),
         ));
         app
+    }
+
+    fn health(app: &mut App, env: usize, probes: Vec<Probe>) {
+        for (n, probe) in probes.into_iter().enumerate() {
+            app.update(Msg::Health(env, n, probe));
+        }
     }
 
     fn render(app: &mut App) -> String {
@@ -1383,7 +1393,7 @@ mod tests {
             expected: 200,
             locked: false,
         };
-        app.update(Msg::Health(0, probes));
+        health(&mut app, 0, probes);
         let (score, reasons) = app.health();
         assert_eq!(score, 80);
         assert_eq!(reasons, ["production Home failing"]);
@@ -1400,7 +1410,7 @@ mod tests {
                 locked: true,
             })
             .collect();
-        app.update(Msg::Health(1, locked));
+        health(&mut app, 1, locked);
         app.env = 1;
         let screen = render(&mut app);
         println!("{screen}");
@@ -1550,7 +1560,7 @@ mod tests {
             })
             .collect();
         probes.last_mut().unwrap().result = Err("timed out".into());
-        app.update(Msg::Health(0, probes));
+        health(&mut app, 0, probes);
         let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();

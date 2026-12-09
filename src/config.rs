@@ -6,8 +6,8 @@ pub struct Env {
     pub name: &'static str,
     /// The Worker script and its D1 database share this name (see the portfolio's README).
     pub script: &'static str,
-    /// Known up front for production; staging is found from the account's workers.dev subdomain.
-    pub url: Option<&'static str>,
+    /// The custom domain. workers.dev is off for both Workers.
+    pub url: &'static str,
     /// Seconds between page probes. `r` probes every environment now.
     pub probe_every_secs: u64,
 }
@@ -16,13 +16,13 @@ pub const ENVS: [Env; 2] = [
     Env {
         name: "production",
         script: "zawdam-portfolio",
-        url: Some("https://zawdam.dev"),
+        url: "https://zawdam.dev",
         probe_every_secs: 10 * 60,
     },
     Env {
         name: "staging",
         script: "zawdam-portfolio-staging",
-        url: None,
+        url: "https://staging.zawdam.dev",
         probe_every_secs: 5 * 60 * 60,
     },
 ];

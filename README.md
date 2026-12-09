@@ -8,7 +8,7 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 - **Logs**: the last 24 hours of Workers Logs, newest first, with the event below. `f` shows errors only, `p` shows or hides the app's own page probes (hidden by default; the request and anything it logged), `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, scrollable with `j`/`k`, for selecting with the mouse.
 - A health score from 0 to 100, shown by the site's 3D logo (`assets/z.glb` inside `assets/border.glb`, copied from the portfolio) turning in ASCII in the status colours: grey while checking, mauve and blue when all clear, yellow and peach when degraded, red when in trouble. The colours are in `logo_colors` in `src/ui.rs`.
 
-Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. Staging's address comes from the account's workers.dev subdomain.
+Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. They answer only on their custom domains, `zawdam.dev` and `staging.zawdam.dev`; workers.dev is off.
 
 Staging sits behind Cloudflare Access, so its pages show as **login** and don't count against health. To probe the pages themselves, create an Access service token (**Zero Trust → Access → Service credentials**), allow it in the staging application's policy (action **Service Auth**), and store it:
 
@@ -48,7 +48,7 @@ Create an API token (**My Profile → API Tokens → Create Token → Custom tok
 | Permission | For |
 | --- | --- |
 | Account · Account Analytics · Read | traffic, CPU, D1 usage |
-| Account · Workers Scripts · Read | deployments, workers.dev subdomain |
+| Account · Workers Scripts · Read | deployments |
 | Account · D1 · Read | database size and tables |
 | Account · Workers Observability · Edit | logs. Cloudflare requires Edit even to read them. |
 

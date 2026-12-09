@@ -15,7 +15,7 @@ mod ui;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ fn wait(trigger: &Receiver<()>, every: Duration) -> bool {
     }
 }
 
-fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Option<String>>>) {
+fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>) {
     thread::spawn(move || {
         let agent = health::agent();
         let access = config::access_token();
@@ -49,22 +49,13 @@ fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>, staging: Arc<Mutex<Optio
                 if Instant::now() < due[i] {
                     continue;
                 }
-                let base = env
-                    .url
-                    .map(str::to_owned)
-                    .or_else(|| staging.lock().ok()?.clone());
                 // Only staging sits behind Access; production never gets the token.
-                let token = if env.url.is_none() {
+                let token = if env.name == "staging" {
                     access.as_ref()
                 } else {
                     None
                 };
-                let Some(base) = base else {
-                    // Staging's address isn't known yet; look again shortly, not in 5 hours.
-                    due[i] = Instant::now() + Duration::from_secs(15);
-                    continue;
-                };
-                let probes = health::probe_all(&agent, &base, token, mcp_keys[i].as_deref());
+                let probes = health::probe_all(&agent, env.url, token, mcp_keys[i].as_deref());
                 if tx.send(Msg::Health(i, probes)).is_err() {
                     return;
                 }
@@ -93,8 +84,6 @@ fn spawn_cloud(
     tx: Sender<Msg>,
     trigger: Receiver<()>,
     logs_trigger: Receiver<()>,
-    staging: Arc<Mutex<Option<String>>>,
-    health: Sender<()>,
 ) {
     thread::spawn(move || {
         let Some(token) = config::token() else {
@@ -133,17 +122,6 @@ fn spawn_cloud(
         loop {
             let _ = tx.send(Msg::Busy(true));
             let cloud = client.cloud();
-            if let Some(sub) = &cloud.subdomain {
-                let url = format!("https://{}.{sub}.workers.dev", ENVS[1].script);
-                let first = staging
-                    .lock()
-                    .map(|mut s| s.replace(url).is_none())
-                    .unwrap_or(false);
-                // Probe staging as soon as its address is known, not at the next round.
-                if first {
-                    let _ = health.send(());
-                }
-            }
             let _ = tx.send(Msg::Busy(false));
             if tx.send(Msg::Cloud(Box::new(cloud))).is_err()
                 || !wait(&trigger, Duration::from_secs(60))
@@ -156,12 +134,11 @@ fn spawn_cloud(
 
 fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel();
-    let staging = Arc::new(Mutex::new(None));
     let (health_go, health_rx) = mpsc::channel();
     let (cloud_go, cloud_rx) = mpsc::channel();
     let (logs_go, logs_rx) = mpsc::channel();
-    spawn_health(tx.clone(), health_rx, staging.clone());
-    spawn_cloud(tx, cloud_rx, logs_rx, staging, health_go.clone());
+    spawn_health(tx.clone(), health_rx);
+    spawn_cloud(tx, cloud_rx, logs_rx);
     let refresh = [health_go, cloud_go, logs_go];
 
     let mut app = App::new();

@@ -473,28 +473,8 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
-    let base = if app.env == 0 {
-        ENVS[0].url.map(str::to_owned)
-    } else {
-        app.cloud
-            .as_ref()
-            .and_then(|c| c.subdomain.as_ref())
-            .map(|sub| format!("https://{}.{sub}.workers.dev", ENVS[1].script))
-    };
-    let host = base
-        .as_deref()
-        .map(|b| b.trim_start_matches("https://"))
-        .unwrap_or("");
+    let host = ENVS[app.env].url.trim_start_matches("https://");
     let inner = section(frame, area, "◎", "Pages", host);
-    if base.is_none() {
-        let why = app
-            .no_cloud
-            .clone()
-            .map(|w| format!("Staging's address comes from Cloudflare. {w}"))
-            .unwrap_or_else(|| "Finding staging's address…".into());
-        frame.render_widget(Paragraph::new(muted(why)).wrap(Wrap { trim: true }), inner);
-        return;
-    }
     let checks = &app.checks[app.env];
     let locked = checks
         .iter()
@@ -1136,7 +1116,6 @@ mod tests {
                 d1_rows_written: 61_000.0,
                 d1_storage_bytes: 6.4e6,
             },
-            subdomain: Some("zawdam".into()),
             problems: vec![],
         })));
         let event = |level: &str, trigger: &str, message: &str| LogEvent {

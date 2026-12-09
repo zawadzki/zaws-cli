@@ -55,7 +55,6 @@ pub struct EnvStats {
 pub struct Cloud {
     pub envs: [EnvStats; 2],
     pub month: Month,
-    pub subdomain: Option<String>,
     /// Parts that failed, shown in place of their panel. One failing call does not hide the rest.
     pub problems: Vec<String>,
 }
@@ -134,23 +133,11 @@ impl Client {
         Ok(body["data"]["viewer"]["accounts"][0].clone())
     }
 
-    pub fn subdomain(&self) -> Result<String> {
-        let result = self.get(&format!("/accounts/{}/workers/subdomain", self.account))?;
-        result["subdomain"]
-            .as_str()
-            .map(str::to_owned)
-            .context("no workers.dev subdomain")
-    }
-
     /// Everything on the dashboard except logs: traffic, CPU, quotas, D1 and the last deploy.
     pub fn cloud(&self) -> Cloud {
         let mut cloud = Cloud::default();
         let mut problems = Vec::new();
 
-        match self.subdomain() {
-            Ok(sub) => cloud.subdomain = Some(sub),
-            Err(err) => problems.push(format!("{err:#}")),
-        }
         if let Err(err) = self.traffic(&mut cloud) {
             problems.push(format!("{err:#}"));
         }

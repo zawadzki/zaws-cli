@@ -815,17 +815,22 @@ fn level_style(level: &str) -> Style {
 
 /// Errors grouped by message, most frequent first, as a ranked list with mini-bars.
 fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
-    let inner = section(frame, area, "⚠", "Errors", "last 24 h, by message");
-    let events = match &app.logs[app.env] {
-        Some(Ok(events)) => events,
-        Some(Err(err)) => {
+    let error = &app.logs_error[app.env];
+    let note = match (error, &app.logs[app.env]) {
+        (Some(err), Some(_)) => format!("last 24 h, by message · ⚠ {err}"),
+        _ => "last 24 h, by message".into(),
+    };
+    let inner = section(frame, area, "⚠", "Errors", &note);
+    let events = match (&app.logs[app.env], error) {
+        (Some(events), _) => events,
+        (None, Some(err)) => {
             return frame.render_widget(
                 Paragraph::new(Span::styled(err.clone(), Style::new().fg(PEACH)))
                     .wrap(Wrap { trim: true }),
                 inner,
             );
         }
-        None => return no_data(frame, app, inner),
+        (None, None) => return no_data(frame, app, inner),
     };
     // Newest first, so the first event of each group is its latest. Stack-trace lines arrive as
     // events of their own ("at async …") and would crowd out the errors they belong to.
@@ -911,7 +916,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!("{filter} · with our probes")
     };
-    let block = panel(
+    let mut block = panel(
         &format!(
             "Workers Logs · {} · last 24 hours · {filter}",
             app.env_name()
@@ -920,16 +925,24 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     let events = app.visible_logs();
     let count = events.len();
-    let empty = match &app.logs[app.env] {
-        Some(Err(err)) => Some(Span::styled(err.clone(), Style::new().fg(PEACH))),
-        None => Some(muted(
+    let error = app.logs_error[app.env].clone();
+    let empty = match (&app.logs[app.env], &error) {
+        (None, Some(err)) => Some(Span::styled(err.clone(), Style::new().fg(PEACH))),
+        (None, None) => Some(muted(
             app.no_cloud
                 .clone()
                 .unwrap_or_else(|| "Loading logs…".into()),
         )),
-        Some(Ok(_)) if count == 0 => Some(Span::styled("No events.", Style::new().fg(GREEN))),
+        (Some(_), _) if count == 0 => Some(Span::styled("No events.", Style::new().fg(GREEN))),
         _ => None,
     };
+    // Older events stay listed; the failed refresh is noted on the border.
+    if let (Some(_), Some(err)) = (&app.logs[app.env], error) {
+        block = block.title_bottom(Line::from(Span::styled(
+            format!(" ⚠ {err} "),
+            Style::new().fg(PEACH),
+        )));
+    }
     if let Some(text) = empty {
         let inner = block.inner(list);
         frame.render_widget(block, list);
@@ -1304,5 +1317,19 @@ mod tests {
             "{screen}"
         );
         assert!(app.cloud_at.is_none());
+    }
+
+    #[test]
+    fn failed_logs_refresh_keeps_the_events() {
+        let mut app = sample();
+        app.update(Msg::Logs(0, Err("telemetry: timed out".into())));
+        let overview = render(&mut app);
+        assert!(overview.contains("Meta Pixel statistics failed"));
+        assert!(overview.contains("telemetry: timed out"));
+        app.tab = Tab::Logs;
+        let logs = render(&mut app);
+        assert!(
+            logs.contains("Meta Pixel statistics failed") && logs.contains("telemetry: timed out")
+        );
     }
 }

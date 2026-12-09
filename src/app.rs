@@ -51,7 +51,10 @@ pub struct App {
     pub cloud: Option<Cloud>,
     pub cloud_at: Option<DateTime<Utc>>,
     pub no_cloud: Option<String>,
-    pub logs: [Option<Result<Vec<LogEvent>, String>>; 2],
+    /// The last good events; a failed refresh keeps them.
+    pub logs: [Option<Vec<LogEvent>>; 2],
+    /// Why the latest logs refresh failed, cleared by the next good one.
+    pub logs_error: [Option<String>; 2],
     pub errors_only: bool,
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
@@ -82,6 +85,7 @@ impl App {
             cloud_at: None,
             no_cloud: None,
             logs: [None, None],
+            logs_error: [None, None],
             errors_only: false,
             hide_probes: true,
             log_table: TableState::new().with_selected(Some(0)),
@@ -153,7 +157,11 @@ impl App {
                 }
                 self.cloud = Some(new);
             }
-            Msg::Logs(env, logs) => self.logs[env] = Some(logs),
+            Msg::Logs(env, Ok(events)) => {
+                self.logs[env] = Some(events);
+                self.logs_error[env] = None;
+            }
+            Msg::Logs(env, Err(err)) => self.logs_error[env] = Some(err),
             Msg::Busy(true) => self.busy += 1,
             Msg::Busy(false) => self.busy = (self.busy - 1).max(0),
             Msg::NoCloud(why) => self.no_cloud = Some(why),
@@ -167,7 +175,7 @@ impl App {
     /// Events of the selected environment after the level filter.
     pub fn visible_logs(&self) -> Vec<&LogEvent> {
         match &self.logs[self.env] {
-            Some(Ok(events)) => {
+            Some(events) => {
                 // Only the request event carries the user agent; its log lines share the request ID.
                 let probes: HashSet<&str> = events
                     .iter()
@@ -299,11 +307,11 @@ mod tests {
             LogEvent::from(&raw)
         };
         let mut app = App::new();
-        app.logs[0] = Some(Ok(vec![
+        app.logs[0] = Some(vec![
             event("probe", Some(PROBE_USER_AGENT)),
             event("probe", None), // a console line inside the probe's request
             event("visit", Some("Mozilla/5.0")),
-        ]));
+        ]);
         assert_eq!(app.visible_logs().len(), 1);
         app.hide_probes = false;
         assert_eq!(app.visible_logs().len(), 3);

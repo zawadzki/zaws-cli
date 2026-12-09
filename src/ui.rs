@@ -199,7 +199,6 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     ];
     spans.extend(tab("Overview", "1", app.tab == Tab::Overview));
     spans.extend(tab("Logs", "2", app.tab == Tab::Logs));
-    frame.render_widget(Line::from(spans), top);
 
     let busy = if app.busy > 0 {
         SPINNER[(app.tick as usize) % SPINNER.len()]
@@ -225,9 +224,15 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         Span::raw(" "),
         muted(status),
         Span::styled(format!("  {busy} "), Style::new().fg(MAUVE)),
+    ]);
+    // The tabs stop where the status starts, so a narrow terminal cuts them off instead of overlapping.
+    let [tabs_area, right_area] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(right.width() as u16),
     ])
-    .alignment(Alignment::Right);
-    frame.render_widget(right, top);
+    .areas(top);
+    frame.render_widget(Line::from(spans), tabs_area);
+    frame.render_widget(right, right_area);
     frame.render_widget(Line::from(muted("─".repeat(rule.width as usize))), rule);
 }
 
@@ -282,36 +287,82 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    let [top, traffic] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(10)]).areas(area);
-    let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
-        .spacing(1)
-        .areas(top);
-    // The columns stack independently: Pages fits its rows, and Status and Errors take the rest.
-    let [status, quotas] =
-        Layout::vertical([Constraint::Min(14), Constraint::Length(8)]).areas(left);
+    const TRAFFIC: u16 = 10;
+    const PANEL: u16 = 8; // Worker and Paid plan: six rows and a border
+    const STATUS: u16 = 5; // the three text lines without the logo
+    const ERRORS: u16 = 3;
     let locked = app.checks[app.env]
         .iter()
         .any(|c| c.last.as_ref().is_some_and(|p| p.locked));
     // One row per check, plus the two-line Access note under a blank row when locked.
     let pages_height = CHECKS.len() as u16 + 2 + if locked { 3 } else { 0 };
-    let [pages, worker, recent] = Layout::vertical([
-        Constraint::Length(pages_height),
-        Constraint::Length(8),
+    // Short terminals drop whole panels, in this order: the logo (Status keeps its text),
+    // Traffic, Errors, Paid plan. Pages always comes first: a hidden failing page is the worst loss.
+    let need = |errors: bool, paid: bool| {
+        let left = STATUS + if paid { PANEL } else { 0 };
+        let right = pages_height + PANEL + if errors { ERRORS } else { 0 };
+        left.max(right)
+    };
+    let h = area.height;
+    let (show_traffic, show_errors, show_paid) = match () {
+        _ if h >= TRAFFIC + need(true, true) => (true, true, true),
+        _ if h >= need(true, true) => (false, true, true),
+        _ if h >= need(false, true) => (false, false, true),
+        _ => (false, false, false),
+    };
+    let [top, traffic] = Layout::vertical([
         Constraint::Fill(1),
+        Constraint::Length(if show_traffic { TRAFFIC } else { 0 }),
     ])
-    .areas(right);
-    draw_status(frame, app, status);
+    .areas(area);
+    let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
+        .spacing(1)
+        .areas(top);
+    let [status, quotas] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(if show_paid { PANEL } else { 0 }),
+    ])
+    .areas(left);
+    let pages = Rect {
+        height: pages_height.min(right.height),
+        ..right
+    };
+    let below = right.height - pages.height;
+    let worker = Rect {
+        y: pages.bottom(),
+        height: if below >= PANEL { PANEL } else { 0 },
+        ..right
+    };
+    let recent = Rect {
+        y: worker.bottom(),
+        height: if show_errors {
+            below - worker.height
+        } else {
+            0
+        },
+        ..right
+    };
+    if status.height >= STATUS {
+        draw_status(frame, app, status);
+    }
     draw_pages(frame, app, pages);
     let stats = app
         .cloud
         .as_ref()
         .filter(|c| c.traffic_ok)
         .map(|c| &c.envs[app.env]);
-    draw_traffic(frame, app, stats, traffic);
-    draw_worker(frame, app, stats, worker);
-    draw_quotas(frame, app, app.cloud.as_ref(), quotas);
-    draw_recent(frame, app, recent);
+    if show_traffic {
+        draw_traffic(frame, app, stats, traffic);
+    }
+    if worker.height > 0 {
+        draw_worker(frame, app, stats, worker);
+    }
+    if show_paid {
+        draw_quotas(frame, app, app.cloud.as_ref(), quotas);
+    }
+    if recent.height >= ERRORS {
+        draw_recent(frame, app, recent);
+    }
 }
 
 /// A section: a rounded box titled with an icon, a name and an optional note. Returns the inside.
@@ -485,8 +536,33 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
     let locked = checks
         .iter()
         .any(|c| c.last.as_ref().is_some_and(|p| p.locked));
-    let rows = Layout::vertical(vec![Constraint::Length(1); CHECKS.len()]).split(inner);
-    for ((check, &(label, _, _)), row) in checks.iter().zip(CHECKS).zip(rows.iter()) {
+    // Too short for every check: the last row counts the hidden ones, red if one is failing.
+    let fit = inner.height as usize;
+    let shown = if fit >= CHECKS.len() {
+        CHECKS.len()
+    } else {
+        fit.saturating_sub(1)
+    };
+    let row_at = |i: usize| Rect {
+        y: inner.y + i as u16,
+        height: 1,
+        ..inner
+    };
+    if shown < CHECKS.len() && fit > 0 {
+        let hidden = &checks[shown..];
+        let failing = hidden
+            .iter()
+            .any(|c| c.last.as_ref().is_some_and(|p| !p.locked && !p.ok()));
+        frame.render_widget(
+            Line::from(Span::styled(
+                format!("+{} more", hidden.len()),
+                Style::new().fg(if failing { RED } else { OVERLAY }),
+            )),
+            row_at(shown),
+        );
+    }
+    for (i, (check, &(label, _, _))) in checks.iter().zip(CHECKS).take(shown).enumerate() {
+        let row = row_at(i);
         let [name, code, time, spark] = Layout::horizontal([
             Constraint::Length(16),
             Constraint::Length(6),
@@ -494,7 +570,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             Constraint::Fill(1),
         ])
         .spacing(1)
-        .areas(*row);
+        .areas(row);
         let (dot, color, code_text, ms) = match &check.last {
             None => ("○", OVERLAY, "···".to_owned(), None),
             Some(probe) if probe.locked => ("◌", OVERLAY, "login".into(), None),
@@ -547,7 +623,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
-    if locked {
+    if locked && fit >= CHECKS.len() + 3 {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(muted(
@@ -559,9 +635,9 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             ])
             .wrap(Wrap { trim: true }),
             Rect {
-                y: rows[CHECKS.len() - 1].y + 2,
+                y: inner.y + CHECKS.len() as u16 + 1,
                 height: 2,
-                ..rows[CHECKS.len() - 1]
+                ..inner
             },
         );
     }
@@ -1006,15 +1082,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-fn draw_help(frame: &mut Frame, app: &App) {
-    let area = frame.area();
-    let [popup] = Layout::horizontal([Constraint::Length(92)])
-        .flex(Flex::Center)
-        .areas(area);
-    let [popup] = Layout::vertical([Constraint::Length(36)])
-        .flex(Flex::Center)
-        .areas(popup);
-    frame.render_widget(Clear, popup);
+fn draw_help(frame: &mut Frame, app: &mut App) {
     let key = |k: &str, what: &str| {
         Line::from(vec![
             Span::styled(format!("  {k:<10}"), Style::new().fg(MAUVE)),
@@ -1094,12 +1162,30 @@ fn draw_help(frame: &mut Frame, app: &App) {
                 .map(|p| Line::from(Span::styled(format!("  · {p}"), Style::new().fg(PEACH)))),
         );
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(muted("  Any key closes this.")).alignment(Alignment::Center));
+    // As big as the text, as long as the terminal allows; j/k scroll the rest.
+    let area = frame.area();
+    let [popup] = Layout::horizontal([Constraint::Length(92.min(area.width))])
+        .flex(Flex::Center)
+        .areas(area);
+    let [popup] = Layout::vertical([Constraint::Length(
+        (lines.len() as u16 + 2).min(area.height),
+    )])
+    .flex(Flex::Center)
+    .areas(popup);
+    // shortcut: clamps by unwrapped lines, so a narrow popup can scroll a little past the end.
+    app.help_scroll = app.help_scroll.min(lines.len().saturating_sub(1) as u16);
+    frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(panel("Help", "?").border_style(Style::new().fg(MAUVE))),
+            .scroll((app.help_scroll, 0))
+            .block(
+                panel("Help", "?")
+                    .border_style(Style::new().fg(MAUVE))
+                    .title_bottom(
+                        Line::from(muted(" j/k scroll · any key closes this ")).centered(),
+                    ),
+            ),
         popup,
     );
 }
@@ -1387,5 +1473,69 @@ mod tests {
         assert!(!overview.contains("last 24 h"));
         app.tab = Tab::Logs;
         assert!(render(&mut app).contains(&format!("since {since}")));
+    }
+
+    #[test]
+    fn small_terminal_shows_every_check_or_counts_them() {
+        for h in [24, 18, 14, 10] {
+            let mut app = sample();
+            let screen = render_at(&mut app, 80, h);
+            let all = CHECKS.iter().all(|(label, _, _)| screen.contains(label));
+            assert!(all || screen.contains(" more"), "{h} rows:\n{screen}");
+        }
+        let mut app = sample();
+        let screen = render_at(&mut app, 80, 24);
+        assert!(
+            CHECKS.iter().all(|(label, _, _)| screen.contains(label)),
+            "{screen}"
+        );
+        assert!(screen.contains("Worker") && !screen.contains("Traffic"));
+    }
+
+    #[test]
+    fn hidden_failing_check_is_counted_in_red() {
+        let mut app = sample();
+        let mut probes: Vec<Probe> = CHECKS
+            .iter()
+            .map(|&(_, _, e)| Probe {
+                result: Ok((e, 100)),
+                expected: e,
+                locked: false,
+            })
+            .collect();
+        probes.last_mut().unwrap().result = Err("timed out".into());
+        app.update(Msg::Health(0, probes));
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let at = (0..buffer.area.height)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .find(|&(x, y)| buffer[(x, y)].symbol() == "+")
+            .expect("+N more");
+        assert_eq!(buffer[at].fg, RED);
+    }
+
+    #[test]
+    fn narrow_header_cuts_the_tabs_not_the_status() {
+        for w in [80, 60] {
+            let mut app = sample();
+            let screen = render_at(&mut app, w, 24);
+            let top = screen.lines().next().unwrap();
+            assert!(top.contains(" production "), "{w}: {top}");
+            assert!(
+                top.contains("Overview") || !top.contains("Overvie"),
+                "{w}: {top}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_fits_a_small_terminal() {
+        let mut app = sample();
+        app.help = true;
+        assert!(render_at(&mut app, 80, 24).contains("any key closes this"));
+        app.help_scroll = 1000;
+        render_at(&mut app, 80, 24);
+        assert!(app.help_scroll < 1000);
     }
 }

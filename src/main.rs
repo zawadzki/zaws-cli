@@ -181,7 +181,15 @@ fn copy_selected(app: &mut App) {
 
 fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[Sender<()>]) {
     if app.help {
-        app.help = false;
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                app.help_scroll = app.help_scroll.saturating_add(1)
+            }
+            KeyCode::Char('k') | KeyCode::Up => app.help_scroll = app.help_scroll.saturating_sub(1),
+            KeyCode::PageDown => app.help_scroll = app.help_scroll.saturating_add(10),
+            KeyCode::PageUp => app.help_scroll = app.help_scroll.saturating_sub(10),
+            _ => app.help = false,
+        }
         return;
     }
     if app.confirm_quit {
@@ -206,7 +214,10 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => app.confirm_quit = true,
         KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
-        KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('?') => {
+            app.help = true;
+            app.help_scroll = 0;
+        }
         KeyCode::Tab | KeyCode::BackTab => {
             app.tab = if app.tab == Tab::Overview {
                 Tab::Logs

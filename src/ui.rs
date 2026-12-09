@@ -520,7 +520,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         .cloned()
         .unwrap_or_else(|| "nothing needs attention".into());
     let more = if reasons.len() > 1 {
-        format!(" (+{})", reasons.len() - 1)
+        format!(" (+{}, see ?)", reasons.len() - 1)
     } else {
         String::new()
     };
@@ -1118,8 +1118,22 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             Span::styled(what.to_owned(), Style::new().fg(TEXT)),
         ])
     };
-    let mut lines = vec![
-        Line::from(""),
+    // What lowers health comes first: the Status panel has room for only one reason.
+    let (_, reasons) = app.health();
+    let mut lines = vec![Line::from("")];
+    if !reasons.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  Needs attention",
+            Style::new().fg(PEACH).bold(),
+        )));
+        lines.extend(
+            reasons
+                .iter()
+                .map(|r| Line::from(Span::styled(format!("  · {r}"), Style::new().fg(PEACH)))),
+        );
+        lines.push(Line::from(""));
+    }
+    lines.extend([
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
         key("r", "Refresh everything now"),
@@ -1198,7 +1212,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             ),
             Style::new().fg(TEXT),
         )),
-    ];
+    ]);
     if let Some(why) = &app.no_cloud {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -1407,6 +1421,26 @@ mod tests {
         let (score, reasons) = app.health();
         assert_eq!(score, 80);
         assert_eq!(reasons, ["production Home failing"]);
+    }
+
+    #[test]
+    fn help_lists_every_status_reason() {
+        let mut app = sample();
+        let failing: Vec<Probe> = CHECKS
+            .iter()
+            .map(|&(_, _, e)| Probe {
+                result: Ok((500, 90)),
+                expected: e,
+                locked: false,
+            })
+            .collect();
+        health(&mut app, 0, failing);
+        let (_, reasons) = app.health();
+        assert!(reasons.len() > 1);
+        assert!(render_at(&mut app, 160, 50).contains("see ?)"));
+        app.help = true;
+        let screen = render_at(&mut app, 160, 80);
+        assert!(reasons.iter().all(|r| screen.contains(r.as_str())));
     }
 
     #[test]

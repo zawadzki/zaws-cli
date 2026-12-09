@@ -171,7 +171,7 @@ fn copy(text: &str) -> bool {
 }
 
 fn copy_selected(app: &mut App) {
-    let message = match app.selected_json() {
+    let message = match app.full_event.clone().or_else(|| app.selected_json()) {
         Some(json) if copy(&json) => format!("Copied the event ({} bytes)", json.len()),
         Some(_) => "Could not reach the clipboard (pbcopy)".to_owned(),
         None => "No event selected".to_owned(),
@@ -189,9 +189,9 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
         return;
     }
-    if app.full_event {
+    if app.full_event.is_some() {
         match code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = false,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = None,
             KeyCode::Char('j') | KeyCode::Down => app.scroll = app.scroll.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => app.scroll = app.scroll.saturating_sub(1),
             KeyCode::PageDown | KeyCode::Char(' ') => app.scroll = app.scroll.saturating_add(20),
@@ -231,8 +231,8 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         KeyCode::Char('r') => refresh.iter().for_each(|go| {
             let _ = go.send(());
         }),
-        KeyCode::Enter if app.tab == Tab::Logs && app.selected_json().is_some() => {
-            app.full_event = true;
+        KeyCode::Enter if app.tab == Tab::Logs => {
+            app.full_event = app.selected_json();
             app.scroll = 0;
         }
         KeyCode::Char('y') if app.tab == Tab::Logs => copy_selected(app),

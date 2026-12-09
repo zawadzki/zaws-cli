@@ -59,8 +59,9 @@ pub struct App {
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
     pub log_table: TableState,
-    /// The selected event shown alone, without borders, so it can be selected with the mouse.
-    pub full_event: bool,
+    /// The selected event's JSON shown alone, without borders, so it can be selected with the
+    /// mouse. A copy, so a refresh cannot swap or blank the event being read.
+    pub full_event: Option<String>,
     pub scroll: u16,
     /// A short message for the footer, with the frame it appeared on.
     pub notice: Option<(String, u64)>,
@@ -89,7 +90,7 @@ impl App {
             errors_only: false,
             hide_probes: true,
             log_table: TableState::new().with_selected(Some(0)),
-            full_event: false,
+            full_event: None,
             scroll: 0,
             notice: None,
             quit: false,
@@ -158,8 +159,16 @@ impl App {
                 self.cloud = Some(new);
             }
             Msg::Logs(env, Ok(events)) => {
+                // Keep the cursor on the same event, wherever the refresh moved it.
+                let selected = (env == self.env)
+                    .then(|| self.selected_event().map(|e| e.raw.clone()))
+                    .flatten();
                 self.logs[env] = Some(events);
                 self.logs_error[env] = None;
+                if let Some(raw) = selected {
+                    let row = self.visible_logs().iter().position(|e| e.raw == raw);
+                    self.log_table.select(Some(row.unwrap_or(0)));
+                }
             }
             Msg::Logs(env, Err(err)) => self.logs_error[env] = Some(err),
             Msg::Busy(true) => self.busy += 1,
@@ -200,14 +209,13 @@ impl App {
 
     /// The selected event as pretty JSON, everything Workers Logs returned for it.
     pub fn selected_json(&self) -> Option<String> {
+        serde_json::to_string_pretty(&self.selected_event()?.raw).ok()
+    }
+
+    fn selected_event(&self) -> Option<&LogEvent> {
         let events = self.visible_logs();
-        let event = events.get(
-            self.log_table
-                .selected()
-                .unwrap_or(0)
-                .min(events.len().saturating_sub(1)),
-        )?;
-        serde_json::to_string_pretty(&event.raw).ok()
+        let row = self.log_table.selected().unwrap_or(0);
+        events.get(row.min(events.len().saturating_sub(1))).copied()
     }
 
     pub fn move_selection(&mut self, by: isize) {

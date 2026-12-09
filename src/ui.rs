@@ -240,7 +240,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("?", "help"),
             ("q", "quit"),
         ],
-        Tab::Logs if app.full_event => &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")],
+        Tab::Logs if app.full_event.is_some() => {
+            &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")]
+        }
         Tab::Logs => &[("y", "copy"), ("f", "errors only"), ("p", "probes")],
     };
     let mut spans = vec![Span::raw(" ")];
@@ -879,18 +881,13 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
 /// One event alone, without borders, so a mouse selection copies only JSON.
 fn draw_full_event(frame: &mut Frame, app: &mut App, area: Rect) {
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
-    let json = app.selected_json().unwrap_or_default();
+    let json = app.full_event.clone().unwrap_or_default();
     let lines = json.lines().count() as u16;
     app.scroll = app.scroll.min(lines.saturating_sub(body.height));
-    let position = app.log_table.selected().unwrap_or(0) + 1;
     frame.render_widget(
         Line::from(vec![
             Span::styled(" Event ", Style::new().fg(MAUVE).bold()),
-            muted(format!(
-                "{position}/{} · {} lines · y copies all of it",
-                app.visible_logs().len(),
-                lines
-            )),
+            muted(format!("{lines} lines · y copies all of it")),
         ]),
         head,
     );
@@ -902,7 +899,7 @@ fn draw_full_event(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
-    if app.full_event {
+    if app.full_event.is_some() {
         return draw_full_event(frame, app, area);
     }
     let [list, detail] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(area);
@@ -1267,7 +1264,7 @@ mod tests {
     fn full_event_view_has_no_borders_and_scrolls() {
         let mut app = sample();
         app.tab = Tab::Logs;
-        app.full_event = true;
+        app.full_event = app.selected_json();
         let screen = render(&mut app);
         let body: Vec<&str> = screen.lines().skip(4).take(6).collect();
         println!("{}", body.join("\n"));
@@ -1331,5 +1328,25 @@ mod tests {
         assert!(
             logs.contains("Meta Pixel statistics failed") && logs.contains("telemetry: timed out")
         );
+    }
+
+    #[test]
+    fn selection_follows_its_event_through_refreshes() {
+        let mut app = sample();
+        app.tab = Tab::Logs;
+        app.log_table.select(Some(1));
+        let before = app.selected_json();
+        let mut events = app.logs[0].clone().unwrap();
+        let mut newer = events[1].clone();
+        newer.raw["$metadata"]["message"] = json!("newer");
+        events.insert(0, newer);
+        app.update(Msg::Logs(0, Ok(events)));
+        assert_eq!(app.selected_json(), before);
+
+        app.full_event = app.selected_json();
+        app.update(Msg::Logs(0, Err("timed out".into())));
+        app.update(Msg::Logs(0, Ok(vec![])));
+        assert_eq!(app.full_event, before);
+        assert!(render(&mut app).contains("\"message\": \"ok\""));
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use chrono::{DateTime, Utc};
 use ratatui::widgets::TableState;
 
-use crate::cf::{Cloud, LogEvent};
+use crate::cf::{Cloud, EnvStats, LogEvent, Month};
 use crate::config::{
     CHECKS, ENVS, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
@@ -114,8 +114,44 @@ impl App {
                 self.checked_at[env] = Some(Utc::now());
             }
             Msg::Cloud(cloud) => {
-                self.cloud = Some(*cloud);
-                self.cloud_at = Some(Utc::now());
+                let mut new = *cloud;
+                // The footer's age is of the last good traffic numbers.
+                let traffic_now = new.traffic_ok;
+                // A part that failed keeps the previous refresh's numbers instead of zeros.
+                if let Some(old) = self.cloud.take() {
+                    for (n, o) in new.envs.iter_mut().zip(old.envs) {
+                        if !new.traffic_ok {
+                            *n = EnvStats {
+                                deploy: n.deploy.take(),
+                                d1: n.d1.take(),
+                                ..o.clone()
+                            };
+                        }
+                        if !new.deploys_ok && n.deploy.is_none() {
+                            n.deploy = o.deploy;
+                        }
+                        if !new.d1_ok {
+                            n.d1 = o.d1;
+                        }
+                    }
+                    if !new.d1_ok {
+                        new.month.d1_storage_bytes = old.month.d1_storage_bytes;
+                    }
+                    if !new.month_ok {
+                        new.month = Month {
+                            d1_storage_bytes: new.month.d1_storage_bytes,
+                            ..old.month
+                        };
+                    }
+                    new.traffic_ok |= old.traffic_ok;
+                    new.deploys_ok |= old.deploys_ok;
+                    new.d1_ok |= old.d1_ok;
+                    new.month_ok |= old.month_ok;
+                }
+                if traffic_now {
+                    self.cloud_at = Some(Utc::now());
+                }
+                self.cloud = Some(new);
             }
             Msg::Logs(env, logs) => self.logs[env] = Some(logs),
             Msg::Busy(true) => self.busy += 1,
@@ -196,6 +232,11 @@ impl App {
             }
         }
         if let Some(cloud) = &self.cloud {
+            // Stale numbers can hide trouble, so the header must not say "All clear".
+            if !cloud.problems.is_empty() {
+                score -= 11;
+                reasons.push("Cloudflare stats unavailable".into());
+            }
             let prod = &cloud.envs[0];
             let rate = if prod.requests > 0.0 {
                 prod.errors / prod.requests

@@ -301,7 +301,11 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     .areas(right);
     draw_status(frame, app, status);
     draw_pages(frame, app, pages);
-    let stats = app.cloud.as_ref().map(|c| &c.envs[app.env]);
+    let stats = app
+        .cloud
+        .as_ref()
+        .filter(|c| c.traffic_ok)
+        .map(|c| &c.envs[app.env]);
     draw_traffic(frame, app, stats, traffic);
     draw_worker(frame, app, stats, worker);
     draw_quotas(frame, app, app.cloud.as_ref(), quotas);
@@ -561,17 +565,28 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+/// In place of a panel whose numbers never arrived: why, or that they are on their way.
 fn no_data(frame: &mut Frame, app: &App, area: Rect) {
-    let text = app
-        .no_cloud
-        .clone()
-        .unwrap_or_else(|| "Loading from Cloudflare…".into());
-    frame.render_widget(Paragraph::new(muted(text)).wrap(Wrap { trim: true }), area);
+    let text = match (&app.no_cloud, &app.cloud) {
+        (Some(why), _) => muted(why.clone()),
+        (None, Some(cloud)) => Span::styled(
+            format!(
+                "⚠ {}",
+                cloud
+                    .problems
+                    .first()
+                    .map_or("Cloudflare stats unavailable", |p| p)
+            ),
+            Style::new().fg(PEACH),
+        ),
+        (None, None) => muted("Loading from Cloudflare…"),
+    };
+    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
 }
 
 fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
     let inner = section(frame, area, "↯", "Traffic", "requests per hour · 24 h");
-    let Some(stats) = stats.filter(|s| !s.hourly.is_empty()) else {
+    let Some(stats) = stats else {
         return no_data(frame, app, inner);
     };
     let [chart_area, summary] =
@@ -687,7 +702,9 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         stats.cpu_p99_ms / CPU_SCALE_MS,
         format!("{:.1} ms", stats.cpu_p99_ms),
     );
+    let deploys_ok = app.cloud.as_ref().is_some_and(|c| c.deploys_ok);
     let deploy = match &stats.deploy {
+        _ if !deploys_ok => vec![Span::styled("unavailable", Style::new().fg(PEACH))],
         Some(d) => vec![
             Span::styled(
                 d.when.map(ago).unwrap_or_else(|| "?".into()),
@@ -725,7 +742,7 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
     let inner = section(frame, area, "▤", "Paid plan", "included this month, UTC");
-    let Some(cloud) = cloud else {
+    let Some(cloud) = cloud.filter(|c| c.month_ok) else {
         return no_data(frame, app, inner);
     };
     let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
@@ -1117,6 +1134,10 @@ mod tests {
                 d1_storage_bytes: 6.4e6,
             },
             problems: vec![],
+            traffic_ok: true,
+            deploys_ok: true,
+            d1_ok: true,
+            month_ok: true,
         })));
         let event = |level: &str, trigger: &str, message: &str| LogEvent {
             time: Some(Utc::now()),
@@ -1245,5 +1266,43 @@ mod tests {
         app.scroll = 1000;
         render(&mut app);
         assert_eq!(app.scroll, 0, "scroll stops at the end of a short event");
+    }
+
+    fn failed_refresh() -> Msg {
+        Msg::Cloud(Box::new(Cloud {
+            problems: vec!["analytics: timed out".into()],
+            ..Cloud::default()
+        }))
+    }
+
+    #[test]
+    fn failed_refresh_keeps_old_numbers_and_lowers_mood() {
+        let mut app = sample();
+        let before = render(&mut app);
+        let at = app.cloud_at;
+        app.update(failed_refresh());
+        let screen = render(&mut app);
+        for text in ["41k / 10.0M", "0cac24b9", "2.4 ms"] {
+            assert!(
+                before.contains(text) && screen.contains(text),
+                "lost {text}"
+            );
+        }
+        assert!(!screen.contains("All clear"));
+        assert!(screen.contains("Cloudflare stats unavailable"));
+        assert_eq!(app.cloud_at, at, "stale stats keep their age");
+    }
+
+    #[test]
+    fn failed_first_refresh_shows_the_problem_not_zeros() {
+        let mut app = App::new();
+        app.update(failed_refresh());
+        let screen = render(&mut app);
+        assert!(!screen.contains("0 in 24 h") && !screen.contains("Loading from Cloudflare"));
+        assert!(
+            screen.matches("analytics: timed out").count() >= 3,
+            "{screen}"
+        );
+        assert!(app.cloud_at.is_none());
     }
 }

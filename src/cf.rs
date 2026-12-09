@@ -55,8 +55,13 @@ pub struct EnvStats {
 pub struct Cloud {
     pub envs: [EnvStats; 2],
     pub month: Month,
-    /// Parts that failed, shown in place of their panel. One failing call does not hide the rest.
+    /// Parts that failed on the latest refresh. One failing call does not hide the rest.
     pub problems: Vec<String>,
+    /// Which parts hold real numbers: loaded now, or kept from an earlier refresh.
+    pub traffic_ok: bool,
+    pub deploys_ok: bool,
+    pub d1_ok: bool,
+    pub month_ok: bool,
 }
 
 #[derive(Clone)]
@@ -138,21 +143,21 @@ impl Client {
         let mut cloud = Cloud::default();
         let mut problems = Vec::new();
 
-        if let Err(err) = self.traffic(&mut cloud) {
-            problems.push(format!("{err:#}"));
-        }
-        for (i, env) in ENVS.iter().enumerate() {
-            match self.deploy(env.script) {
-                Ok(deploy) => cloud.envs[i].deploy = deploy,
-                Err(err) => problems.push(format!("{err:#}")),
+        let mut ok = |result: Result<()>| match result {
+            Ok(()) => true,
+            Err(err) => {
+                problems.push(format!("{err:#}"));
+                false
             }
+        };
+        cloud.traffic_ok = ok(self.traffic(&mut cloud));
+        cloud.deploys_ok = true;
+        for (i, env) in ENVS.iter().enumerate() {
+            let deploy = self.deploy(env.script).map(|d| cloud.envs[i].deploy = d);
+            cloud.deploys_ok &= ok(deploy);
         }
-        if let Err(err) = self.d1(&mut cloud) {
-            problems.push(format!("{err:#}"));
-        }
-        if let Err(err) = self.month(&mut cloud) {
-            problems.push(format!("{err:#}"));
-        }
+        cloud.d1_ok = ok(self.d1(&mut cloud));
+        cloud.month_ok = ok(self.month(&mut cloud));
         cloud.problems = problems;
         cloud
     }

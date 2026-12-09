@@ -72,8 +72,10 @@ pub const INCLUDED_D1_ROWS_READ: f64 = 25_000_000_000.0;
 pub const INCLUDED_D1_ROWS_WRITTEN: f64 = 50_000_000.0;
 pub const INCLUDED_D1_STORAGE_BYTES: f64 = 5_000_000_000.0;
 
-/// CPU bars fill at this many milliseconds. The Paid limit (30 s per request) would leave them empty.
+/// CPU bars fill at these many milliseconds. The Paid limit (30 s per request) would leave them empty.
 pub const CPU_SCALE_MS: f64 = 100.0;
+/// The slowest 1% (cold starts, admin) run far above the median; red past ~1.7 s is worth a look.
+pub const CPU_P99_SCALE_MS: f64 = 2000.0;
 
 /// Sent with every page probe, so Workers Logs can tell our probes from visitors.
 pub const PROBE_USER_AGENT: &str = "zaws-cloudflare-cli health check";

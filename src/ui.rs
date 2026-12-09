@@ -13,9 +13,9 @@ use ratatui::widgets::{
 use crate::app::{App, Tab, is_error};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
-    CHECKS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ,
-    INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE,
-    LOG_LIMIT, PROBE_STEPS, SLOW_MS,
+    CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS,
+    INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS,
+    KEYCHAIN_SERVICE, LOG_LIMIT, PROBE_STEPS, SLOW_MS,
 };
 use crate::logo::Part;
 
@@ -797,7 +797,7 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         frame,
         rows[3],
         "CPU p99",
-        stats.cpu_p99_ms / CPU_SCALE_MS,
+        stats.cpu_p99_ms / CPU_P99_SCALE_MS,
         format!("{:.1} ms", stats.cpu_p99_ms),
     );
     let deploys_ok = app.cloud.as_ref().is_some_and(|c| c.deploys_ok);
@@ -832,7 +832,8 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
             Span::styled(format!("⚠ {first}{more}"), Style::new().fg(PEACH))
         }
         _ => muted(format!(
-            "24 h · full at 5% errors, {CPU_SCALE_MS:.0} ms CPU"
+            "24 h · full at 5% errors, {CPU_SCALE_MS:.0} ms / {:.0} s CPU",
+            CPU_P99_SCALE_MS / 1000.0
         )),
     };
     frame.render_widget(Line::from(note), rows[5]);

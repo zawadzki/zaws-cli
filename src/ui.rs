@@ -975,6 +975,7 @@ fn draw_full_event(frame: &mut Frame, app: &mut App, area: Rect) {
     let json = app.full_event.clone().unwrap_or_default();
     let lines = json.lines().count() as u16;
     app.scroll = app.scroll.min(lines.saturating_sub(body.height));
+    app.page = body.height.max(1);
     frame.render_widget(
         Line::from(vec![
             Span::styled(" Event ", Style::new().fg(MAUVE).bold()),
@@ -1094,7 +1095,10 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
         key("r", "Refresh everything now"),
-        key("j k ↑ ↓", "Move through logs (PgUp/PgDn, g/G)"),
+        key(
+            "j k ↑ ↓",
+            "Move through logs (PgUp/PgDn, g/G); scroll the event or help",
+        ),
         key("f", "Logs: errors only"),
         key("p", "Logs: show or hide our own page probes"),
         key(
@@ -1124,6 +1128,29 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         )),
         Line::from(muted(
             "  CLOUDFLARE_ACCOUNT_ID is needed only if the token sees several accounts.",
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Access service token",
+            Style::new().fg(MAUVE).bold(),
+        )),
+        Line::from(muted(
+            "  Staging sits behind Cloudflare Access. A service token lets the probes",
+        )),
+        Line::from(muted(
+            "  through: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or the Keychain:",
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  security add-generic-password -s {KEYCHAIN_SERVICE}-access-id -a cloudflare -w"
+            ),
+            Style::new().fg(TEXT),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  security add-generic-password -s {KEYCHAIN_SERVICE}-access-secret -a cloudflare -w"
+            ),
+            Style::new().fg(TEXT),
         )),
         Line::from(""),
         Line::from(Span::styled("  MCP check", Style::new().fg(MAUVE).bold())),

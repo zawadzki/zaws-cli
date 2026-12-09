@@ -180,6 +180,10 @@ fn copy_selected(app: &mut App) {
 }
 
 fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[Sender<()>]) {
+    if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
+        app.quit = true;
+        return;
+    }
     if app.help {
         match code {
             KeyCode::Char('j') | KeyCode::Down => {
@@ -202,9 +206,13 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = None,
             KeyCode::Char('j') | KeyCode::Down => app.scroll = app.scroll.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => app.scroll = app.scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char(' ') => app.scroll = app.scroll.saturating_add(20),
-            KeyCode::PageUp => app.scroll = app.scroll.saturating_sub(20),
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                app.scroll = app.scroll.saturating_add(app.page)
+            }
+            KeyCode::PageUp => app.scroll = app.scroll.saturating_sub(app.page),
             KeyCode::Char('g') | KeyCode::Home => app.scroll = 0,
+            // The draw clamps this to the last page.
+            KeyCode::Char('G') | KeyCode::End => app.scroll = u16::MAX,
             KeyCode::Char('y') => copy_selected(app),
             _ => {}
         }
@@ -213,7 +221,6 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
     match code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => app.confirm_quit = true,
-        KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('?') => {
             app.help = true;
             app.help_scroll = 0;
@@ -254,5 +261,61 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
         KeyCode::Char('g') | KeyCode::Home => app.log_table.select(Some(0)),
         KeyCode::Char('G') | KeyCode::End => app.move_selection(isize::MAX / 2),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(app: &mut App, code: KeyCode) {
+        handle_key(app, code, KeyModifiers::NONE, &[]);
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_every_mode() {
+        let modes: [fn(&mut App); 4] = [
+            |_| {},
+            |a| a.help = true,
+            |a| a.confirm_quit = true,
+            |a| a.full_event = Some("{}".into()),
+        ];
+        for set in modes {
+            let mut app = App::new();
+            set(&mut app);
+            handle_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL, &[]);
+            assert!(app.quit);
+        }
+    }
+
+    #[test]
+    fn esc_asks_first() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Esc);
+        assert!(app.confirm_quit && !app.quit);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(!app.confirm_quit && !app.quit);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn enter_on_an_empty_list_does_nothing() {
+        let mut app = App::new();
+        app.tab = Tab::Logs;
+        press(&mut app, KeyCode::Enter);
+        assert!(app.full_event.is_none());
+    }
+
+    #[test]
+    fn full_view_pages_by_its_height() {
+        let mut app = App::new();
+        app.full_event = Some("{}".into());
+        app.page = 7;
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.scroll, 7);
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.scroll, u16::MAX);
     }
 }

@@ -63,6 +63,8 @@ pub struct App {
     /// mouse. A copy, so a refresh cannot swap or blank the event being read.
     pub full_event: Option<String>,
     pub scroll: u16,
+    /// The full view's visible rows, for paging; set when it is drawn.
+    pub page: u16,
     pub help_scroll: u16,
     /// A short message for the footer, with the frame it appeared on.
     pub notice: Option<(String, u64)>,
@@ -93,6 +95,7 @@ impl App {
             log_table: TableState::new().with_selected(Some(0)),
             full_event: None,
             scroll: 0,
+            page: 20,
             help_scroll: 0,
             notice: None,
             quit: false,

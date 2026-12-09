@@ -42,6 +42,8 @@ pub struct Check {
 pub struct App {
     pub tab: Tab,
     pub env: usize,
+    /// Index into `PROBE_STEPS`, per environment.
+    pub probe_step: [usize; 2],
     pub help: bool,
     /// `esc` asks before quitting.
     pub confirm_quit: bool,
@@ -80,6 +82,13 @@ impl App {
         App {
             tab: Tab::Overview,
             env: 0,
+            // Each environment starts at its own interval; App::new in the tests checks it is a step.
+            probe_step: ENVS.each_ref().map(|env| {
+                crate::config::PROBE_STEPS
+                    .iter()
+                    .position(|&(secs, _)| secs == env.probe_every_secs)
+                    .expect("probe_every_secs is one of PROBE_STEPS")
+            }),
             help: false,
             confirm_quit: false,
             tick: 0,

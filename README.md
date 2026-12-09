@@ -4,7 +4,7 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 ![The Overview tab: status, pages, Worker stats, errors, Paid plan usage and hourly traffic](docs/screenshot.png)
 
-- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 10 minutes on production and every 5 hours on staging, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,000 requests a day on production, 34 on staging); `r` probes at once.
+- **Pages**: probes the home page, admin login, `robots.txt`, `sitemap.xml`, `llms.txt`, a missing page (expects 404) and the MCP endpoint every 10 minutes on production and every 5 hours on staging, with a latency history per page. Each probe is a real request to the Worker and counts toward its usage (about 1,000 requests a day on production, 34 on staging); `r` probes at once, and `p` on the Overview steps the shown environment's interval through 1 minute, 5 and 10 minutes, 1 hour and 5 hours.
 - **Traffic**: requests per hour for the last 24 hours (an hour turns red when more than 1% of its requests failed), error rate, CPU time p50/p99 (bars fill at 100 ms; the Paid limit is 30 s), and the latest deployment.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the newest 500 Workers Logs events of the last 24 hours, with the event below. When there are 500, they cover less than a day, and the titles show the real span (`newest 500 · since 13:05`). `f` shows errors only, `p` shows or hides the app's own page probes (hidden by default; the request and anything it logged), `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, for selecting with the mouse: `j`/`k` scroll, space and `PgUp`/`PgDn` page, `g`/`G` jump to the start or end. The selection stays on the same event when the list refreshes.
@@ -16,14 +16,14 @@ Small terminals drop whole panels, in this order: the logo, Traffic, Errors, Pai
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. They answer only on their custom domains, `zawdam.dev` and `staging.zawdam.dev`; workers.dev is off.
 
-Staging sits behind Cloudflare Access, so its pages show as **login** and don't count against health. To probe the pages themselves, create an Access service token (**Zero Trust → Access → Service credentials**), allow it in the staging application's policy (action **Service Auth**), and store it:
+Staging sits behind Cloudflare Access, so its pages show as "login" and don't count against health. To probe the pages themselves, open Zero Trust, then Access, then Service credentials, and create an Access service token. Allow it in the staging application's policy with the Service Auth action, then store it in the macOS Keychain:
 
 ```sh
 security add-generic-password -s zaws-cloudflare-cli-access-id -a cloudflare -w
 security add-generic-password -s zaws-cloudflare-cli-access-secret -a cloudflare -w
 ```
 
-Or set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The token is sent only to staging.
+You can also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The app sends this token only to staging.
 
 ## MCP check
 
@@ -43,13 +43,13 @@ cargo install --path .        # once, and again after each change
 zaws-cli
 ```
 
-Or without installing: `cargo run --release`.
+To run without installing, use `cargo run --release`.
 
-Without a token, only the page probes for production run. Press `?` in the app for keys and setup.
+Without a Cloudflare API token, the app runs only the page probes. Press `?` in the app for keyboard shortcuts and setup instructions.
 
 ## Cloudflare token
 
-Create an API token (**My Profile → API Tokens → Create Token → Custom token**) for the account with:
+Under My Profile, open API Tokens, choose Create Token, then Custom token. Give the token these account permissions:
 
 | Permission | For |
 | --- | --- |
@@ -58,7 +58,7 @@ Create an API token (**My Profile → API Tokens → Create Token → Custom tok
 | Account · D1 · Read | database size and tables |
 | Account · Workers Observability · Edit | logs. Cloudflare requires Edit even to read them. |
 
-Keep it in the macOS Keychain, where the app looks for it:
+Store the token in the macOS Keychain so the app can find it:
 
 ```sh
 security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w

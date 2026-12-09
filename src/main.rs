@@ -1,8 +1,8 @@
 //! zaws: a terminal dashboard for the zawdam.dev portfolio on Cloudflare.
 //!
-//! Three background workers send messages to the screen loop: page probes (production every
-//! 10 minutes, staging every 5 hours),
-//! Cloudflare analytics every 60 s and Workers Logs every 30 s. `r` asks all of them to run now.
+//! Four background workers send messages to the screen loop: page probes for production
+//! (every 10 minutes) and for staging (every 5 hours), each on its own interval that `p` steps
+//! through, Cloudflare analytics every 60 s and Workers Logs every 30 s. `r` asks all of them to run now.
 //! Only the probes load the site; the other two read Cloudflare's API.
 
 mod app;
@@ -15,6 +15,7 @@ mod ui;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,47 +38,47 @@ fn wait(trigger: &Receiver<()>, every: Duration) -> bool {
     }
 }
 
-fn spawn_health(tx: Sender<Msg>, trigger: Receiver<()>) {
+/// Like `wait`, but re-reads the interval each second, so a new one from `p` applies at once.
+fn wait_probe(trigger: &Receiver<()>, every: &AtomicU64) -> bool {
+    let start = Instant::now();
+    loop {
+        let left =
+            Duration::from_secs(every.load(Ordering::Relaxed)).saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        match trigger.recv_timeout(left.min(Duration::from_secs(1))) {
+            Ok(()) => {
+                // Several presses of `r` become one round.
+                while trigger.try_recv().is_ok() {}
+                return true;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+/// Probes one environment's pages, each environment on its own thread and interval.
+fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<AtomicU64>) {
     thread::spawn(move || {
         let agent = health::agent();
-        let access = config::access_token();
-        let mcp_keys: Vec<_> = ENVS.iter().map(|env| config::mcp_key(env.name)).collect();
-        let mut due = [Instant::now(); ENVS.len()];
+        let env = &ENVS[i];
+        // Only staging sits behind Access; production never gets the token.
+        let access = (env.name == "staging").then(config::access_token).flatten();
+        let mcp_key = config::mcp_key(env.name);
         loop {
             let _ = tx.send(Msg::Busy(true));
-            for (i, env) in ENVS.iter().enumerate() {
-                if Instant::now() < due[i] {
-                    continue;
+            // One message per probe, so a hanging page does not hold back the others.
+            let probes = health::probe_all(&agent, env.url, access.as_ref(), mcp_key.as_deref());
+            for (n, probe) in probes.enumerate() {
+                if tx.send(Msg::Health(i, n, probe)).is_err() {
+                    return;
                 }
-                // Only staging sits behind Access; production never gets the token.
-                let token = if env.name == "staging" {
-                    access.as_ref()
-                } else {
-                    None
-                };
-                // One message per probe, so a hanging page does not hold back the others.
-                let probes = health::probe_all(&agent, env.url, token, mcp_keys[i].as_deref());
-                for (n, probe) in probes.enumerate() {
-                    if tx.send(Msg::Health(i, n, probe)).is_err() {
-                        return;
-                    }
-                }
-                due[i] = Instant::now() + Duration::from_secs(env.probe_every_secs);
             }
             let _ = tx.send(Msg::Busy(false));
-            let next = due
-                .iter()
-                .min()
-                .unwrap()
-                .saturating_duration_since(Instant::now());
-            match trigger.recv_timeout(next) {
-                Ok(()) => {
-                    // Several presses of `r` become one round, of every environment.
-                    while trigger.try_recv().is_ok() {}
-                    due = [Instant::now(); ENVS.len()];
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+            if !wait_probe(&trigger, &every) {
+                return;
             }
         }
     });
@@ -133,12 +134,18 @@ fn spawn_cloud(tx: Sender<Msg>, trigger: Receiver<()>, logs_trigger: Receiver<()
 
 fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel();
-    let (health_go, health_rx) = mpsc::channel();
+    let (prod_go, prod_rx) = mpsc::channel();
+    let (staging_go, staging_rx) = mpsc::channel();
     let (cloud_go, cloud_rx) = mpsc::channel();
     let (logs_go, logs_rx) = mpsc::channel();
-    spawn_health(tx.clone(), health_rx);
+    let probe_every = ENVS
+        .each_ref()
+        .map(|env| Arc::new(AtomicU64::new(env.probe_every_secs)));
+    for (i, rx) in [prod_rx, staging_rx].into_iter().enumerate() {
+        spawn_health(i, tx.clone(), rx, probe_every[i].clone());
+    }
     spawn_cloud(tx, cloud_rx, logs_rx);
-    let refresh = [health_go, cloud_go, logs_go];
+    let refresh = [prod_go, staging_go, cloud_go, logs_go];
 
     let mut app = App::new();
     let started = Instant::now();
@@ -153,7 +160,7 @@ fn main() -> Result<()> {
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
             {
-                handle_key(&mut app, key.code, key.modifiers, &refresh);
+                handle_key(&mut app, key.code, key.modifiers, &refresh, &probe_every);
             }
             // 100 ms per tick whatever the key presses, so animations and notices keep their pace.
             app.tick = (started.elapsed().as_millis() / 100) as u64;
@@ -184,7 +191,13 @@ fn copy_selected(app: &mut App) {
     app.notice = Some((message, app.tick));
 }
 
-fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[Sender<()>]) {
+fn handle_key(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    refresh: &[Sender<()>],
+    probe_every: &[Arc<AtomicU64>; 2],
+) {
     if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
         app.quit = true;
         return;
@@ -248,8 +261,18 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
             app.log_table.select(Some(0));
         }
         KeyCode::Char('p') => {
-            app.hide_probes = !app.hide_probes;
-            app.log_table.select(Some(0));
+            // Logs: our own probes; Overview: the shown environment's probe interval.
+            if app.tab == Tab::Logs {
+                app.hide_probes = !app.hide_probes;
+                app.log_table.select(Some(0));
+            } else {
+                let step = &mut app.probe_step[app.env];
+                *step = (*step + 1) % config::PROBE_STEPS.len();
+                let (secs, label) = config::PROBE_STEPS[*step];
+                probe_every[app.env].store(secs, Ordering::Relaxed);
+                let name = ENVS[app.env].name;
+                app.notice = Some((format!("Probing {name} every {label}"), app.tick));
+            }
         }
         KeyCode::Char('r') => refresh.iter().for_each(|go| {
             let _ = go.send(());
@@ -273,8 +296,12 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers, refresh: &[
 mod tests {
     use super::*;
 
+    fn every() -> [Arc<AtomicU64>; 2] {
+        [(); 2].map(|_| Arc::new(AtomicU64::new(0)))
+    }
+
     fn press(app: &mut App, code: KeyCode) {
-        handle_key(app, code, KeyModifiers::NONE, &[]);
+        handle_key(app, code, KeyModifiers::NONE, &[], &every());
     }
 
     #[test]
@@ -288,7 +315,13 @@ mod tests {
         for set in modes {
             let mut app = App::new();
             set(&mut app);
-            handle_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL, &[]);
+            handle_key(
+                &mut app,
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+                &[],
+                &every(),
+            );
             assert!(app.quit);
         }
     }
@@ -322,5 +355,31 @@ mod tests {
         assert_eq!(app.scroll, 7);
         press(&mut app, KeyCode::End);
         assert_eq!(app.scroll, u16::MAX);
+    }
+
+    #[test]
+    fn p_steps_the_interval_on_overview_and_toggles_probes_on_logs() {
+        let mut app = App::new();
+        let every = every();
+        handle_key(
+            &mut app,
+            KeyCode::Char('p'),
+            KeyModifiers::NONE,
+            &[],
+            &every,
+        );
+        // Production starts at 10m; the next step is 1h.
+        assert_eq!(every[0].load(Ordering::Relaxed), 3600);
+        assert!(app.hide_probes);
+        app.tab = Tab::Logs;
+        handle_key(
+            &mut app,
+            KeyCode::Char('p'),
+            KeyModifiers::NONE,
+            &[],
+            &every,
+        );
+        assert!(!app.hide_probes);
+        assert_eq!(every[0].load(Ordering::Relaxed), 3600);
     }
 }

@@ -15,7 +15,7 @@ use crate::cf::{Cloud, EnvStats};
 use crate::config::{
     CHECKS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ,
     INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, KEYCHAIN_SERVICE,
-    LOG_LIMIT, SLOW_MS,
+    LOG_LIMIT, PROBE_STEPS, SLOW_MS,
 };
 use crate::logo::Part;
 
@@ -239,10 +239,12 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
         Tab::Overview => &[
             ("e", "env"),
             ("r", "refresh"),
+            ("p", &probe),
             ("tab", "logs"),
             ("?", "help"),
             ("q", "quit"),
@@ -1121,6 +1123,10 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
         key("r", "Refresh everything now"),
+        key(
+            "p",
+            "Overview: page probe interval for this environment, 1m to 5h",
+        ),
         key(
             "j k ↑ ↓",
             "Move through logs (PgUp/PgDn, g/G); scroll the event or help",

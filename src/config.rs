@@ -1,4 +1,4 @@
-//! What to watch: the portfolio's two Workers, the pages to probe, and the free-plan limits.
+//! What to watch: the portfolio's two Workers, the pages to probe, and the Paid plan's included usage.
 
 use std::process::Command;
 

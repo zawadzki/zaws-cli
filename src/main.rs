@@ -141,6 +141,7 @@ fn main() -> Result<()> {
     let refresh = [health_go, cloud_go, logs_go];
 
     let mut app = App::new();
+    let started = Instant::now();
     ratatui::run(|terminal| -> Result<()> {
         while !app.quit {
             while let Ok(msg) = rx.try_recv() {
@@ -154,7 +155,8 @@ fn main() -> Result<()> {
             {
                 handle_key(&mut app, key.code, key.modifiers, &refresh);
             }
-            app.tick = app.tick.wrapping_add(1);
+            // 100 ms per tick whatever the key presses, so animations and notices keep their pace.
+            app.tick = (started.elapsed().as_millis() / 100) as u64;
         }
         Ok(())
     })

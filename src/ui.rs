@@ -155,7 +155,8 @@ pub fn short(n: f64) -> String {
 
 fn bytes(n: f64) -> String {
     match n {
-        n if n >= 1e9 => format!("{:.2} GB", n / 1e9),
+        // Up to two decimals, none when whole: "5 GB", "1.25 GB".
+        n if n >= 1e9 => format!("{} GB", (n / 1e7).round() / 100.0),
         n if n >= 1e6 => format!("{:.1} MB", n / 1e6),
         n => format!("{:.0} kB", n / 1e3),
     }
@@ -876,7 +877,11 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
         rows[4],
         "D1 size",
         m.d1_storage_bytes / INCLUDED_D1_STORAGE_BYTES,
-        format!("{} / 5 GB", bytes(m.d1_storage_bytes)),
+        format!(
+            "{} / {}",
+            bytes(m.d1_storage_bytes),
+            bytes(INCLUDED_D1_STORAGE_BYTES)
+        ),
     );
     let this = match &cloud.envs[app.env].d1 {
         Some(d1) => vec![
@@ -1094,7 +1099,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     frame.render_stateful_widget(table, list, &mut app.log_table);
 
-    let detail_block = panel("Details", "›");
+    let detail_block = panel("Details", "›").padding(Padding::horizontal(1));
     let inner = detail_block.inner(detail);
     frame.render_widget(detail_block, detail);
     frame.render_widget(
@@ -1350,7 +1355,6 @@ mod tests {
     fn overview_shows_every_panel() {
         let mut app = sample();
         let screen = render(&mut app);
-        println!("{screen}");
         for text in [
             "Status",
             "Pages",
@@ -1362,6 +1366,7 @@ mod tests {
             "Meta Pixel statistics failed",
             "-24h",
             "-12h",
+            "6.4 MB / 5 GB",
         ] {
             assert!(screen.contains(text), "missing {text}");
         }
@@ -1373,7 +1378,6 @@ mod tests {
         app.tab = Tab::Logs;
         app.errors_only = true;
         let screen = render(&mut app);
-        println!("{screen}");
         assert!(screen.contains("1/1") && screen.contains("\"trigger\": \"GET /admin\""));
     }
 
@@ -1413,7 +1417,6 @@ mod tests {
         health(&mut app, 1, locked);
         app.env = 1;
         let screen = render(&mut app);
-        println!("{screen}");
         assert!(screen.contains("login") && screen.contains("Behind Cloudflare Access"));
         assert_eq!(app.health().0, 100);
     }
@@ -1425,7 +1428,6 @@ mod tests {
         app.full_event = app.selected_json();
         let screen = render(&mut app);
         let body: Vec<&str> = screen.lines().skip(4).take(6).collect();
-        println!("{}", body.join("\n"));
         assert!(
             body.iter().all(|line| !line.contains('│')),
             "borders would be copied"

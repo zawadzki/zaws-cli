@@ -30,6 +30,7 @@ pub const ENVS: [Env; 2] = [
 /// (label, path, expected status). The last one checks that a missing page really answers 404.
 pub const CHECKS: &[(&str, &str, u16)] = &[
     ("Home", "/", 200),
+    ("Blog", "/blog", 200),
     ("Admin login", "/admin/login", 200),
     ("robots.txt", "/robots.txt", 200),
     ("sitemap.xml", "/sitemap.xml", 200),
@@ -42,7 +43,8 @@ pub const CHECKS: &[(&str, &str, u16)] = &[
 pub const MCP_PATH: &str = "/api/mcp";
 
 // Every probe is a real page render on the Worker and counts toward its requests and CPU time:
-// seven pages every 10 minutes is about 1,000 requests a day on production, every 5 hours about 34 on staging.
+// eight pages every 10 minutes is about 1,150 requests a day on production, every 5 hours about 38 on staging.
+// A cached page that misses is probed once more.
 
 /// Page probe intervals `p` steps through on the Overview. Each environment starts at its
 /// `probe_every_secs`, which must be one of these.

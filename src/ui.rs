@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline,
-    Table, Wrap,
+    SparklineBar, Table, Wrap,
 };
 
 use crate::app::{App, Tab, is_error};
@@ -17,6 +17,7 @@ use crate::config::{
     INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS,
     KEYCHAIN_SERVICE, LOG_LIMIT, PROBE_STEPS, SLOW_MS,
 };
+use crate::health::Cache;
 use crate::logo::Part;
 
 const TEXT: Color = Color::Rgb(205, 214, 244);
@@ -291,7 +292,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
-    const TRAFFIC: u16 = 10;
+    const TRAFFIC: u16 = 11;
     const PANEL: u16 = 8; // Worker and Paid plan: six rows and a border
     const STATUS: u16 = 5; // the three text lines without the logo
     const ERRORS: u16 = 3;
@@ -567,10 +568,11 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
     }
     for (i, (check, &(label, _, _))) in checks.iter().zip(CHECKS).take(shown).enumerate() {
         let row = row_at(i);
-        let [name, code, time, spark] = Layout::horizontal([
+        let [name, code, time, tag, spark] = Layout::horizontal([
             Constraint::Length(16),
             Constraint::Length(6),
             Constraint::Length(8),
+            Constraint::Length(5),
             Constraint::Fill(1),
         ])
         .spacing(1)
@@ -608,8 +610,22 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             .right_aligned(),
             time,
         );
+        if let Some(probe) = check.last.as_ref().filter(|p| !p.locked)
+            && let Some(cache) = probe.cache
+        {
+            let color = match cache {
+                _ if probe.missed_again => RED,
+                Cache::Hit => OVERLAY,
+                Cache::Miss => YELLOW,
+                Cache::Stale => PEACH,
+            };
+            frame.render_widget(
+                Line::from(Span::styled(cache.label(), Style::new().fg(color))),
+                tag,
+            );
+        }
         if !locked {
-            let history: Vec<u64> = check
+            let history: Vec<(u64, bool)> = check
                 .history
                 .iter()
                 .rev()
@@ -617,10 +633,19 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
                 .rev()
                 .copied()
                 .collect();
-            let max = history.iter().copied().max().unwrap_or(1).max(SLOW_MS / 3);
+            let max = history
+                .iter()
+                .map(|&(ms, _)| ms)
+                .max()
+                .unwrap_or(1)
+                .max(SLOW_MS / 3);
+            // A cache miss is drawn in yellow, so its slow render stands out from the hits.
+            let bars = history.iter().map(|&(ms, miss)| {
+                SparklineBar::from(ms).style(miss.then(|| Style::new().fg(YELLOW)))
+            });
             frame.render_widget(
                 Sparkline::default()
-                    .data(&history)
+                    .data(bars)
                     .max(max)
                     .style(Style::new().fg(if color == RED { RED } else { BLUE })),
                 spark,
@@ -671,8 +696,9 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
     let Some(stats) = stats else {
         return no_data(frame, app, inner);
     };
-    let [chart_area, axis, summary] = Layout::vertical([
+    let [chart_area, axis, summary, cache] = Layout::vertical([
         Constraint::Fill(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -754,6 +780,24 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
         ]),
         summary,
     );
+    let when = |t: Option<DateTime<Utc>>| t.map_or("never".into(), ago);
+    let line = match (stats.uncleared(), &stats.d1) {
+        (Some(since), _) => Span::styled(
+            format!(
+                "⚠ published {}, cache not cleared",
+                since.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+            Style::new().fg(RED),
+        ),
+        (None, Some(d1)) => muted(format!(
+            "cache cleared {} · content {} · deploy {}",
+            when(d1.cleared),
+            when(d1.changed),
+            when(stats.deploy.as_ref().and_then(|d| d.when)),
+        )),
+        (None, None) => muted(""),
+    };
+    frame.render_widget(Line::from(line), cache);
 }
 
 fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
@@ -1269,7 +1313,7 @@ mod tests {
     use super::*;
     use crate::app::Msg;
     use crate::cf::{D1, Deploy, LogEvent};
-    use crate::health::Probe;
+    use crate::health::{Cache, Probe};
     use ratatui::{Terminal, backend::TestBackend};
     use serde_json::json;
 
@@ -1278,10 +1322,12 @@ mod tests {
         let probes = |slow: bool| {
             CHECKS
                 .iter()
-                .map(|&(_, _, expected)| Probe {
+                .map(|&(_, path, expected)| Probe {
                     result: Ok((expected, if slow { 2100 } else { 180 })),
                     expected,
                     locked: false,
+                    cache: ["/", "/blog"].contains(&path).then_some(Cache::Hit),
+                    missed_again: false,
                 })
                 .collect::<Vec<_>>()
         };
@@ -1304,7 +1350,11 @@ mod tests {
                 source: "wrangler".into(),
                 version: "0cac24b9".into(),
             }),
-            d1: Some(D1 { size_bytes: 3.2e6 }),
+            d1: Some(D1 {
+                size_bytes: 3.2e6,
+                cleared: Some(Utc::now() - chrono::Duration::minutes(30)),
+                changed: Some(Utc::now() - chrono::Duration::minutes(30)),
+            }),
             ..EnvStats::default()
         };
         stats.requests = stats.hourly.iter().map(|h| h.0).sum();
@@ -1411,12 +1461,16 @@ mod tests {
                 result: Ok((e, 100)),
                 expected: e,
                 locked: false,
+                cache: None,
+                missed_again: false,
             })
             .collect();
         probes[0] = Probe {
             result: Ok((500, 90)),
             expected: 200,
             locked: false,
+            cache: None,
+            missed_again: false,
         };
         health(&mut app, 0, probes);
         let (score, reasons) = app.health();
@@ -1433,6 +1487,8 @@ mod tests {
                 result: Ok((500, 90)),
                 expected: e,
                 locked: false,
+                cache: None,
+                missed_again: false,
             })
             .collect();
         health(&mut app, 0, failing);
@@ -1453,6 +1509,8 @@ mod tests {
                 result: Ok((302, 40)),
                 expected: e,
                 locked: true,
+                cache: None,
+                missed_again: false,
             })
             .collect();
         health(&mut app, 1, locked);
@@ -1600,6 +1658,8 @@ mod tests {
                 result: Ok((e, 100)),
                 expected: e,
                 locked: false,
+                cache: None,
+                missed_again: false,
             })
             .collect();
         probes.last_mut().unwrap().result = Err("timed out".into());
@@ -1636,5 +1696,43 @@ mod tests {
         app.help_scroll = 1000;
         render_at(&mut app, 80, 24);
         assert!(app.help_scroll < 1000);
+    }
+
+    #[test]
+    fn a_page_that_misses_twice_is_not_cached() {
+        let mut app = sample();
+        assert!(render(&mut app).contains("HIT"));
+        let mut probes: Vec<Probe> = app.checks[0]
+            .iter()
+            .map(|c| c.last.clone().unwrap())
+            .collect();
+        probes[0].cache = Some(Cache::Miss);
+        health(&mut app, 0, probes.clone());
+        assert!(render(&mut app).contains("MISS"));
+        assert_eq!(app.health().0, 100, "one miss is normal");
+        probes[0].missed_again = true;
+        health(&mut app, 0, probes);
+        let (score, reasons) = app.health();
+        assert_eq!(
+            (score, reasons),
+            (89, vec!["production Home not cached".into()])
+        );
+    }
+
+    #[test]
+    fn an_uncleared_publish_shows_and_lowers_health() {
+        let mut app = sample();
+        assert!(render(&mut app).contains("cache cleared 30m ago"));
+        let mut cloud = app.cloud.clone().unwrap();
+        cloud.envs[0].d1.as_mut().unwrap().changed =
+            Some(Utc::now() - chrono::Duration::minutes(5));
+        app.update(Msg::Cloud(Box::new(cloud)));
+        assert!(render(&mut app).contains("cache not cleared"));
+        let (score, reasons) = app.health();
+        assert_eq!(score, 89);
+        assert!(
+            reasons[0].starts_with("production cache stale since "),
+            "{reasons:?}"
+        );
     }
 }

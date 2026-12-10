@@ -10,7 +10,7 @@ use crate::config::{
     CHECKS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
 };
-use crate::health::Probe;
+use crate::health::{Cache, Probe};
 
 pub const HISTORY: usize = 60;
 
@@ -34,7 +34,8 @@ pub enum Tab {
 #[derive(Default)]
 pub struct Check {
     pub last: Option<Probe>,
-    pub history: VecDeque<u64>,
+    /// Milliseconds, and whether the page cache missed.
+    pub history: VecDeque<(u64, bool)>,
     pub passed: u32,
     pub total: u32,
 }
@@ -126,9 +127,10 @@ impl App {
                         check.history.pop_front();
                     }
                     // A failed probe shows as a gap of zero in the latency line.
-                    check
-                        .history
-                        .push_back(probe.result.as_ref().map(|&(_, ms)| ms).unwrap_or(0));
+                    check.history.push_back((
+                        probe.result.as_ref().map(|&(_, ms)| ms).unwrap_or(0),
+                        probe.cache == Some(Cache::Miss),
+                    ));
                     check.last = Some(probe);
                 }
                 self.checked_at[env] = Some(Utc::now());
@@ -256,6 +258,9 @@ impl App {
                 if !probe.ok() {
                     score -= 20 / weight;
                     reasons.push(format!("{} {label} failing", ENVS[env].name));
+                } else if probe.missed_again {
+                    score -= 11 / weight;
+                    reasons.push(format!("{} {label} not cached", ENVS[env].name));
                 } else if matches!(probe.result, Ok((_, ms)) if ms > SLOW_MS) {
                     score -= 4 / weight;
                     reasons.push(format!("{} {label} slow", ENVS[env].name));
@@ -263,6 +268,16 @@ impl App {
             }
         }
         if let Some(cloud) = &self.cloud {
+            for (env, stats) in cloud.envs.iter().enumerate() {
+                if let Some(since) = stats.uncleared() {
+                    score -= if env == 0 { 11 } else { 2 };
+                    reasons.push(format!(
+                        "{} cache stale since {}",
+                        ENVS[env].name,
+                        since.with_timezone(&chrono::Local).format("%H:%M")
+                    ));
+                }
+            }
             // Stale numbers can hide trouble, so the header must not say "All clear".
             if !cloud.problems.is_empty() {
                 score -= 11;

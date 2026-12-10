@@ -26,7 +26,29 @@ pub struct Deploy {
 #[derive(Clone, Default)]
 pub struct D1 {
     pub size_bytes: f64,
+    /// When a publish last cleared the page cache (the `_N_T_/layout` tag).
+    pub cleared: Option<DateTime<Utc>>,
+    /// The newest published change to anything the public pages read.
+    pub changed: Option<DateTime<Utc>>,
 }
+
+/// The portfolio's revalidate plugin (src/lib/revalidate.ts) clears the cache when these change.
+/// Only projects, posts and pages have drafts. Deletes leave no `updated_at`, so they go unseen.
+/// D1 refuses a UNION this long, and a NULL would empty the scalar max(), hence coalesce.
+const CACHE_SQL: &str = "SELECT
+  (SELECT max(revalidatedAt) FROM revalidations WHERE tag LIKE '%/_N_T_/layout') AS cleared,
+  max(
+    (SELECT coalesce(max(updated_at), '') FROM projects WHERE _status = 'published'),
+    (SELECT coalesce(max(updated_at), '') FROM posts WHERE _status = 'published'),
+    (SELECT coalesce(max(updated_at), '') FROM pages WHERE _status = 'published'),
+    (SELECT coalesce(max(updated_at), '') FROM open_source),
+    (SELECT coalesce(max(updated_at), '') FROM categories),
+    (SELECT coalesce(max(updated_at), '') FROM media),
+    (SELECT coalesce(max(updated_at), '') FROM homepage),
+    (SELECT coalesce(max(updated_at), '') FROM site_settings),
+    (SELECT coalesce(max(updated_at), '') FROM seo_settings),
+    (SELECT coalesce(max(updated_at), '') FROM analytics_settings)
+  ) AS changed";
 
 /// Month-to-date usage of the whole account, which is what the Paid plan's included amounts count.
 #[derive(Clone, Default)]
@@ -49,6 +71,21 @@ pub struct EnvStats {
     pub cpu_p99_ms: f64,
     pub deploy: Option<Deploy>,
     pub d1: Option<D1>,
+}
+
+impl EnvStats {
+    /// A published change newer than both the last clear and the deploy (which starts an empty
+    /// cache): the publish hook did not clear it. A minute of slack covers the two clocks.
+    pub fn uncleared(&self) -> Option<DateTime<Utc>> {
+        let d1 = self.d1.as_ref()?;
+        let changed = d1.changed?;
+        let last = d1
+            .cleared
+            .into_iter()
+            .chain(self.deploy.as_ref()?.when)
+            .max()?;
+        (changed - last > Span::seconds(60)).then_some(changed)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -274,8 +311,21 @@ impl Client {
         cloud.month.d1_storage_bytes = all.iter().filter_map(|db| db["file_size"].as_f64()).sum();
         for (i, env) in ENVS.iter().enumerate() {
             if let Some(db) = all.iter().find(|db| db["name"] == env.script) {
+                let uuid = db["uuid"].as_str().unwrap_or_default();
+                let result = self.post(
+                    &format!("/accounts/{}/d1/database/{uuid}/query", self.account),
+                    json!({ "sql": CACHE_SQL }),
+                )?;
+                let row = &result[0]["results"][0];
                 cloud.envs[i].d1 = Some(D1 {
                     size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
+                    cleared: row["cleared"]
+                        .as_i64()
+                        .and_then(DateTime::from_timestamp_millis),
+                    changed: row["changed"]
+                        .as_str()
+                        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.with_timezone(&Utc)),
                 });
             }
         }
@@ -372,5 +422,48 @@ impl From<&Value> for LogEvent {
             message,
             raw: raw.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(changed: i64, cleared: Option<i64>, deploy: i64) -> EnvStats {
+        let at = |m: i64| DateTime::from_timestamp(m * 60, 0).unwrap();
+        EnvStats {
+            d1: Some(D1 {
+                size_bytes: 0.0,
+                cleared: cleared.map(at),
+                changed: Some(at(changed)),
+            }),
+            deploy: Some(Deploy {
+                when: Some(at(deploy)),
+                ..Deploy::default()
+            }),
+            ..EnvStats::default()
+        }
+    }
+
+    #[test]
+    fn cache_is_stale_only_after_a_change_nothing_cleared() {
+        assert!(
+            stats(100, Some(100), 10).uncleared().is_none(),
+            "cleared on publish"
+        );
+        assert!(
+            stats(105, Some(100), 10).uncleared().is_some(),
+            "publish not cleared"
+        );
+        assert!(
+            stats(105, Some(100), 110).uncleared().is_none(),
+            "deploy started afresh"
+        );
+        assert!(
+            stats(105, None, 10).uncleared().is_some(),
+            "never cleared since deploy"
+        );
+        // Within the minute of slack: 60 s is not past it.
+        assert!(stats(101, Some(100), 10).uncleared().is_none());
     }
 }

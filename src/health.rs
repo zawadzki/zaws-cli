@@ -1,4 +1,4 @@
-//! HTTP probes of the live pages: status and time to the full response.
+//! HTTP probes of the live pages, including content and response timings.
 
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,8 @@ use crate::config::{CHECKS, MCP_PATH, PROBE_USER_AGENT};
 pub struct Probe {
     /// Status and milliseconds, or why no answer came.
     pub result: Result<(u16, u64), String>,
+    /// ureq returns when headers are available. This is an upper bound on first-byte time.
+    pub headers_ms: Option<u64>,
     pub expected: u16,
     pub issue: Option<String>,
     pub content: crate::content::Content,
@@ -134,6 +136,7 @@ fn probe(
     mcp_key: Option<&str>,
 ) -> Probe {
     let started = Instant::now();
+    let mut headers_ms = None;
     let mut locked = false;
     let mut cache = None;
     let mcp = path == MCP_PATH;
@@ -157,6 +160,7 @@ fn probe(
     let mut issue = None;
     let mut content = crate::content::Content::default();
     let result = call.map_err(|err| err.to_string()).map(|mut response| {
+        headers_ms = Some(started.elapsed().as_millis() as u64);
         let status = response.status().as_u16();
         let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
         locked = base == crate::config::ENVS[1].url && is_access_login(status, header("location"));
@@ -176,6 +180,7 @@ fn probe(
     });
     Probe {
         result,
+        headers_ms,
         issue,
         content,
         expected,
@@ -188,6 +193,33 @@ fn probe(
 #[cfg(test)]
 mod tests {
     use super::Cache;
+
+    #[test]
+    fn headers_arrive_before_the_body_and_validation_keeps_the_status() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            socket.write_all(b"Error").unwrap();
+        });
+        let result = super::probe(&super::agent(), &base, "/", 200, None, None);
+        worker.join().unwrap();
+        assert!(!result.ok());
+        assert_eq!(result.issue.as_deref(), Some("wrong title"));
+        let (status, total) = result.result.unwrap();
+        assert_eq!(status, 200);
+        assert!(total > result.headers_ms.unwrap());
+    }
 
     #[test]
     fn cache_header_prefers_opennext_and_ignores_case() {

@@ -246,6 +246,23 @@ fn handle_key(
         app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
         return;
     }
+    if let Some(table) = &mut app.comparison
+        && !matches!(code, KeyCode::Char('?' | 'r' | 'q'))
+    {
+        match code {
+            KeyCode::Esc | KeyCode::Char('v' | '1') => app.comparison = None,
+            KeyCode::Char('j') | KeyCode::Down => table.select_next(),
+            KeyCode::Char('k') | KeyCode::Up => table.select_previous(),
+            KeyCode::Char('g') | KeyCode::Home => table.select_first(),
+            KeyCode::Char('G') | KeyCode::End => table.select_last(),
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('2') => {
+                app.comparison = None;
+                app.tab = Tab::Logs;
+            }
+            _ => {}
+        }
+        return;
+    }
     if let Some(export) = app.export.take() {
         if code == KeyCode::Enter {
             let message = match export.save(std::path::Path::new(".")) {
@@ -297,6 +314,9 @@ fn handle_key(
         return;
     }
     match code {
+        KeyCode::Char('v') if app.tab == Tab::Overview => {
+            app.comparison = Some(ratatui::widgets::TableState::new().with_selected(Some(0)));
+        }
         KeyCode::Char('x') if app.tab == Tab::Logs => {
             app.export = export::Export::prepare(app.env_name(), &app.visible_logs());
             if app.export.is_none() {
@@ -611,6 +631,21 @@ mod tests {
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Char('e'));
         assert!(app.paused.is_none() && !app.follow && app.visible_logs().is_empty());
+    }
+
+    #[test]
+    fn comparison_closes_before_quit_and_keeps_environment() {
+        let mut app = App::new();
+        app.env = 1;
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.comparison.as_ref().unwrap().selected(), Some(1));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.comparison.is_none() && !app.confirm_quit);
+        assert_eq!(app.env, 1);
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Tab);
+        assert!(app.comparison.is_none() && app.tab == Tab::Logs);
     }
 
     #[test]

@@ -13,6 +13,21 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
 
+## Checking page content
+
+Press `v` on Overview to compare the latest production and staging probes side by side. Use `j` and `k` to see the selected check’s full result, then Escape to return. Each column shows its last update age. The two environments run on separate schedules. The times in milliseconds measure when the response headers are available and when the download finishes. Header time is an upper bound on time to first byte. Both measurements exclude content validation.
+
+Each check reuses the response body. A page can fail with HTTP 200. The Pages panel and help show the reason.
+
+| Page | Expected content |
+| --- | --- |
+| Home and Blog | Portfolio title or Blog title and the production canonical URL on both hosts. Blog must list an article. |
+| Sitemap | Valid sitemap XML with distinct public URLs, including Home. When Blog lists articles, the newest one must match the dynamic sitemap. |
+| robots.txt and llms.txt | Public crawler rules, admin and API exclusions, the sitemap reference, a project link and the GitHub contact link. |
+| Admin and missing page | A password form or the Payload login component, and the custom 404 heading. |
+
+The sitemap URL count appears beside the check. The Blog comparison detects a different newest article. The HTML has no shared publication revision for detecting edits to an existing article or Home. Cache headers and the D1 publish and clear times remain available for those investigations.
+
 ## Investigating logs
 
 On Overview, use `j`/`k` or the arrow keys to select an error group and Enter to open it. Groups use the first line of each error and include probe errors, so the count matches Overview. Escape returns to Overview and restores your previous Logs selection and filters.
@@ -44,7 +59,7 @@ You can also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. The app se
 
 ## MCP check
 
-The **MCP** row POSTs a `tools/list` call to `/api/mcp`. Without a key it expects 401 (the endpoint is up and refuses strangers). With an API key (portfolio admin → **Accounts → API keys**) it expects a tool list, so it also catches a broken key or plugin. Keys are per environment:
+The **MCP** row POSTs a `tools/list` call to `/api/mcp`. Without a key it expects 401 (the endpoint is up and refuses strangers). With an API key (portfolio admin → **Accounts → API keys**) it requires `findProjects`, `findPosts`, `findHomepage` and `uploadMedia` in the tool list. Keys are per environment:
 
 ```sh
 security add-generic-password -s zaws-cloudflare-cli-mcp-production -a cloudflare -w
@@ -87,5 +102,5 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 
 ```sh
 cargo test                      # renders both tabs with sample data at several sizes, checks the health score and keys
-cargo test -- --ignored         # also probes the live site
+cargo test -- --ignored         # probes production and staging with configured credentials
 ```

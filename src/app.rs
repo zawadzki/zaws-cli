@@ -72,6 +72,7 @@ pub struct App {
     pub env: usize,
     /// Index into `PROBE_STEPS`, per environment.
     pub probe_step: [usize; 2],
+    pub comparison: Option<TableState>,
     pub help: bool,
     /// `esc` asks before quitting.
     pub confirm_quit: bool,
@@ -129,6 +130,7 @@ impl App {
                     .position(|&(secs, _)| secs == env.probe_every_secs)
                     .expect("probe_every_secs is one of PROBE_STEPS")
             }),
+            comparison: None,
             help: false,
             confirm_quit: false,
             tick: 0,

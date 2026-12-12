@@ -45,6 +45,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
     draw_header(frame, app, header);
     match app.tab {
+        Tab::Overview if app.comparison.is_some() => draw_comparison(frame, app, body),
         Tab::Overview => draw_overview(frame, app, body),
         Tab::Logs => draw_logs(frame, app, body),
     }
@@ -279,7 +280,11 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     }
     let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
+        Tab::Overview if app.comparison.is_some() => {
+            &[("esc", "back"), ("j/k", "page"), ("r", "refresh")]
+        }
         Tab::Overview => &[
+            ("v", "compare"),
             ("e", "env"),
             ("r", "refresh"),
             ("p", &probe),
@@ -586,6 +591,96 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         )),
         line2,
     );
+}
+
+fn draw_comparison(frame: &mut Frame, app: &mut App, area: Rect) {
+    let inner = section(frame, area, "◎", "Pages", "HTTP · headers / total (ms)");
+    let [list, detail] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(inner.height.saturating_sub(3).min(4)),
+    ])
+    .areas(inner);
+    let heading = |i: usize| {
+        let age = app.checked_at[i].map(ago).unwrap_or_default();
+        let host = if inner.width >= 84 {
+            ENVS[i].url.trim_start_matches("https://")
+        } else {
+            ENVS[i].name
+        };
+        Cell::from(format!("{host} {age}")).fg(if i == 0 { PEACH } else { SKY })
+    };
+    let rows = CHECKS.iter().enumerate().map(|(index, &(label, _, _))| {
+        let cell = |env: usize| {
+            let Some(probe) = &app.checks[env][index].last else {
+                return Cell::from("pending").fg(OVERLAY);
+            };
+            if probe.locked {
+                return Cell::from("login").fg(OVERLAY);
+            }
+            let Ok((status, total)) = probe.result else {
+                return Cell::from("down").fg(RED);
+            };
+            let headers = probe
+                .headers_ms
+                .map_or_else(|| "–".into(), |ms| ms.to_string());
+            let mut note = String::new();
+            if let Some(issue) = &probe.issue {
+                note = format!(" · {issue}");
+            } else if status != probe.expected {
+                note = format!(" · expected {}", probe.expected);
+            } else if probe.missed_again {
+                note = " · not cached".into();
+            } else if let Some(count) = probe.content.urls {
+                note = format!(" · {count} URLs");
+            } else if let Some(cache) = probe.cache {
+                note = format!(" · {}", cache.label());
+            }
+            let color = if !probe.ok() || probe.missed_again {
+                RED
+            } else if total > SLOW_MS {
+                YELLOW
+            } else {
+                GREEN
+            };
+            Cell::from(format!("{status} {headers}/{total}{note}")).fg(color)
+        };
+        Row::new([Cell::from(label), cell(0), cell(1)])
+    });
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(12),
+            Constraint::Fill(1),
+            Constraint::Fill(1),
+        ],
+    )
+    .header(Row::new([Cell::from("Page"), heading(0), heading(1)]).bold())
+    .highlight_symbol("› ")
+    .row_highlight_style(Style::new().bg(SURFACE));
+    let state = app.comparison.as_mut().unwrap();
+    frame.render_stateful_widget(table, list, state);
+    let index = state.selected().unwrap_or(0).min(CHECKS.len() - 1);
+    let mut lines = Vec::new();
+    for (i, env) in ENVS.iter().enumerate() {
+        let Some(probe) = &app.checks[i][index].last else {
+            continue;
+        };
+        let (text, color) = match &probe.result {
+            _ if probe.locked => ("Cloudflare Access login · skipped".into(), OVERLAY),
+            Err(_) => ("no response".into(), RED),
+            Ok((status, _)) if !probe.ok() => {
+                let why = probe
+                    .issue
+                    .clone()
+                    .unwrap_or_else(|| format!("expected {}", probe.expected));
+                (format!("HTTP {status} · {why}"), RED)
+            }
+            _ if probe.missed_again => ("two cache misses".into(), RED),
+            _ => ("passed".into(), GREEN),
+        };
+        lines.push(Line::from(format!("{} {} · {text}", env.name, CHECKS[index].0)).fg(color));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), detail);
 }
 
 fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
@@ -1328,6 +1423,9 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("j/k, Enter", "Overview: select an error group and open its logs"),
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
+        key("v", "Overview: compare pages, j/k selects a check, Esc returns"),
+        muted("  Times in ms cover response headers and the full download.").into(),
+        muted("  Login means staging is behind Access and has no health penalty.").into(),
         key("r", "Refresh everything now"),
         key(
             "p",
@@ -1482,6 +1580,7 @@ mod tests {
                     locked: false,
                     cache: ["/", "/blog"].contains(&path).then_some(Cache::Hit),
                     missed_again: false,
+                    headers_ms: Some(73),
                     issue: None,
                     content: Default::default(),
                 })
@@ -1707,6 +1806,7 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                headers_ms: Some(73),
                 issue: None,
                 content: Default::default(),
             })
@@ -1717,6 +1817,7 @@ mod tests {
             locked: false,
             cache: None,
             missed_again: false,
+            headers_ms: Some(73),
             issue: None,
             content: Default::default(),
         };
@@ -1737,6 +1838,7 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                headers_ms: Some(73),
                 issue: None,
                 content: Default::default(),
             })
@@ -1751,6 +1853,34 @@ mod tests {
     }
 
     #[test]
+    fn comparison_shows_timing_and_failures_without_cloud_data() {
+        let mut app = sample();
+        app.cloud = None;
+        app.update(Msg::NoCloud("No token".into()));
+        let mut staging = app.checks[0][1].last.clone().unwrap();
+        staging.issue = Some("no blog entries".into());
+        app.update(Msg::Health(1, 1, staging));
+        assert_eq!(app.checks[1][1].passed, 0);
+        assert!(
+            app.health()
+                .1
+                .iter()
+                .any(|reason| reason.contains("Blog HTTP 200 · no blog entries"))
+        );
+        app.comparison = Some(ratatui::widgets::TableState::new().with_selected(Some(1)));
+        for (width, height) in [(52, 16), (135, 40)] {
+            let screen = render_at(&mut app, width, height);
+            assert!(
+                screen.contains("73/180") && screen.contains("HTTP 200 · no blog entries"),
+                "{screen}"
+            );
+            assert!(screen.contains("staging") && screen.contains("production"));
+        }
+        app.comparison.as_mut().unwrap().select_last();
+        assert!(render_at(&mut app, 52, 13).contains("MCP"));
+    }
+
+    #[test]
     fn staging_behind_access_shows_locked_and_keeps_health() {
         let mut app = sample();
         let locked: Vec<Probe> = CHECKS
@@ -1761,6 +1891,7 @@ mod tests {
                 locked: true,
                 cache: None,
                 missed_again: false,
+                headers_ms: Some(73),
                 issue: None,
                 content: Default::default(),
             })
@@ -1769,6 +1900,8 @@ mod tests {
         app.env = 1;
         let screen = render(&mut app);
         assert!(screen.contains("login") && screen.contains("Behind Cloudflare Access"));
+        app.comparison = Some(ratatui::widgets::TableState::new().with_selected(Some(0)));
+        assert!(render(&mut app).contains("Cloudflare Access login · skipped"));
         assert_eq!(app.health().0, 100);
     }
 
@@ -1912,6 +2045,7 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                headers_ms: Some(73),
                 issue: None,
                 content: Default::default(),
             })

@@ -13,7 +13,7 @@ use crate::{cf, health, history};
 
 pub fn usage() -> Result<()> {
     eprintln!(
-        "usage: zaws-cli [status [--json] | doctor | watch [--notify] | report [--days 1-90]]"
+        "usage: zaws-cli [demo | status [--json] | doctor | watch [--notify] | report [--days 1-90]]"
     );
     std::process::exit(64)
 }

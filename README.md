@@ -154,6 +154,8 @@ zaws-cli
 
 To run without installing, use `cargo run --release`.
 
+`zaws-cli demo` opens the dashboard with sample data from the tests: both environments, traffic, logs, a week of history with one outage and one gap, and answers for Performance, D1 and deployment comparisons. It makes no network requests, needs no token and keeps history in memory. A yellow DEMO badge marks it. Use it for screenshots or to try the keys.
+
 Without a Cloudflare API token, the app runs only the page probes. Press `?` in the app for keyboard shortcuts and setup instructions.
 
 ## Status and diagnostics

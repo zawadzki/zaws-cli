@@ -65,8 +65,8 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
-    #[cfg(test)]
-    pub fn memory() -> Self {
+    /// For the demo and tests: gone when the program ends.
+    pub fn in_memory() -> Self {
         Self::init(Connection::open_in_memory().unwrap()).unwrap()
     }
 

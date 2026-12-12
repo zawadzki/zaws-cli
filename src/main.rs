@@ -11,6 +11,7 @@ mod cli;
 mod config;
 mod content;
 mod d1;
+mod demo;
 mod deployment;
 mod export;
 mod health;
@@ -230,7 +231,8 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => dashboard(),
+        [] => dashboard(false),
+        ["demo"] => dashboard(true),
         ["watch"] => cli::watch(false),
         ["watch", "--notify"] => cli::watch(true),
         ["report"] => cli::report(7),
@@ -245,7 +247,7 @@ fn main() -> Result<()> {
     }
 }
 
-fn dashboard() -> Result<()> {
+fn dashboard(demo: bool) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let (prod_go, prod_rx) = mpsc::channel();
     let (staging_go, staging_rx) = mpsc::channel();
@@ -254,16 +256,24 @@ fn dashboard() -> Result<()> {
     let probe_every = ENVS
         .each_ref()
         .map(|env| Arc::new(AtomicU64::new(env.probe_every_secs)));
-    for (i, rx) in [prod_rx, staging_rx].into_iter().enumerate() {
-        spawn_health(i, tx.clone(), rx, probe_every[i].clone());
-    }
     let (query_tx, queries) = mpsc::channel();
     let (compare_tx, comparisons) = mpsc::channel();
-    spawn_cloud(tx, cloud_rx, logs_rx, queries, comparisons);
+    let mut app = if demo {
+        let app = demo::app();
+        let events = app.logs[0].clone().unwrap_or_default();
+        demo::spawn(tx, queries, comparisons, events);
+        app
+    } else {
+        for (i, rx) in [prod_rx, staging_rx].into_iter().enumerate() {
+            spawn_health(i, tx.clone(), rx, probe_every[i].clone());
+        }
+        spawn_cloud(tx, cloud_rx, logs_rx, queries, comparisons);
+        let mut app = App::new();
+        cli::open_archive(&mut app);
+        app
+    };
+    // In the demo nothing listens: `r` does nothing.
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
-
-    let mut app = App::new();
-    cli::open_archive(&mut app);
     let started = Instant::now();
     ratatui::run(|terminal| -> Result<()> {
         while !app.quit {
@@ -1000,6 +1010,58 @@ mod tests {
         assert!(app.deployment.is_none() && app.env == 1);
         press(&mut app, KeyCode::Char('D'));
         assert!(app.deployment.is_none());
+    }
+
+    #[test]
+    fn demo_fills_every_tab_at_both_widths() {
+        let mut app = demo::app();
+        let (tx, rx) = mpsc::channel();
+        let (query_tx, queries) = mpsc::channel();
+        let (compare_tx, comparisons) = mpsc::channel();
+        demo::spawn(tx, queries, comparisons, vec![]);
+        let checks: [(char, &[&str]); 5] = [
+            ('1', &["DEMO", "Pages", "Traffic"]),
+            ('2', &["Logs"]),
+            ('3', &["GET /blog/:slug", "Wall p50/95/99"]),
+            ('4', &["! SELECT projects"]),
+            ('5', &["Observed uptime", "Home down", "Largest gaps"]),
+        ];
+        for (key, expected) in checks {
+            press(&mut app, KeyCode::Char(key));
+            if let Some(q) = app.performance.pending.take() {
+                query_tx.send(Lookup::Performance(q)).unwrap();
+                app.update(rx.recv().unwrap());
+            }
+            if let Some(q) = app.d1.pending.take() {
+                query_tx.send(Lookup::D1(q)).unwrap();
+                app.update(rx.recv().unwrap());
+            }
+            for (w, h) in [(60, 30), (135, 45)] {
+                let screen = ui::tests::render_at(&mut app, w, h);
+                for text in expected {
+                    if w > 100 || !["DEMO", "Traffic", "Wall p50/95/99"].contains(text) {
+                        assert!(screen.contains(text), "{key}: {text} missing in {screen}");
+                    }
+                }
+            }
+        }
+        // Deployment comparison answers from sample data too.
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('D'));
+        let view = app.deployment.as_mut().unwrap();
+        assert!(std::mem::take(&mut view.pending));
+        compare_tx
+            .send(CompareQuery {
+                env: 0,
+                generation: view.generation,
+                windows: view.windows.unwrap(),
+            })
+            .unwrap();
+        app.update(rx.recv().unwrap());
+        assert!(matches!(
+            app.deployment.as_ref().unwrap().report,
+            Some(Ok(_))
+        ));
     }
 
     #[test]

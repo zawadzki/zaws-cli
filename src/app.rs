@@ -131,6 +131,8 @@ pub struct App {
     pub alerts: Vec<String>,
     /// The Overview panel shown full size, an index into `ui::ZOOM`.
     pub zoom: Option<usize>,
+    /// Sample data from `zaws-cli demo`, marked in the header.
+    pub demo: bool,
     /// The `:` palette's query and selected match.
     pub palette: Option<(String, usize)>,
     pub history_days: i64,
@@ -201,6 +203,7 @@ impl App {
             notifier: Default::default(),
             alerts: Vec::new(),
             zoom: None,
+            demo: false,
             palette: None,
             history_days: 7,
             history_text: None,

@@ -261,6 +261,11 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let env_color = if app.env == 0 { PEACH } else { SKY };
     let right = Line::from(vec![
         Span::styled(
+            if app.demo { " DEMO " } else { "" },
+            Style::new().fg(Color::Black).bg(YELLOW).bold(),
+        ),
+        Span::raw(if app.demo { " " } else { "" }),
+        Span::styled(
             format!(" {} ", app.env_name()),
             Style::new().fg(Color::Black).bg(env_color).bold(),
         ),
@@ -1935,6 +1940,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("o", "Open this tab's page in the Cloudflare dashboard"),
         key("z", "Overview: one panel full size, z steps on, Esc shows all"),
         key(":", "Command palette: type to filter, Enter runs the selected command"),
+        muted("  zaws-cli demo: the dashboard with sample data and no network.").into(),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2084,93 +2090,12 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
 pub mod tests {
     use super::*;
     use crate::app::Msg;
-    use crate::cf::{D1, Deploy, LogEvent};
+    use crate::cf::{Deploy, LogEvent};
     use crate::health::{Cache, Probe};
     use ratatui::{Terminal, backend::TestBackend};
     use serde_json::json;
 
-    fn sample() -> App {
-        let mut app = App::new();
-        let probes = |slow: bool| {
-            CHECKS
-                .iter()
-                .map(|&(_, path, expected)| Probe {
-                    result: Ok((expected, if slow { 2100 } else { 180 })),
-                    expected,
-                    locked: false,
-                    cache: ["/", "/blog"].contains(&path).then_some(Cache::Hit),
-                    missed_again: false,
-                    headers_ms: Some(73),
-                    issue: None,
-                    content: Default::default(),
-                })
-                .collect::<Vec<_>>()
-        };
-        for _ in 0..30 {
-            health(&mut app, 0, probes(false));
-        }
-        let mut stats = EnvStats {
-            hourly: (0..24)
-                .map(|h| {
-                    (
-                        40.0 + (h as f64 * 0.7).sin() * 30.0 + h as f64 * 3.0,
-                        if h == 20 { 4.0 } else { 0.0 },
-                    )
-                })
-                .collect(),
-            cpu_p50_ms: 2.4,
-            cpu_p99_ms: 7.9,
-            chart_start: Some(Utc::now() - chrono::Duration::hours(23)),
-            deployments_ok: true,
-            deployments: vec![Deploy {
-                when: Utc::now() - chrono::Duration::minutes(42),
-                split: false,
-                source: "wrangler".into(),
-                version: "0cac24b9".into(),
-            }],
-            d1: Some(D1 {
-                uuid: String::new(),
-                size_bytes: 3.2e6,
-                cleared: Some(Utc::now() - chrono::Duration::minutes(30)),
-                changed: Some(Utc::now() - chrono::Duration::minutes(30)),
-            }),
-            ..EnvStats::default()
-        };
-        stats.requests = stats.hourly.iter().map(|h| h.0).sum();
-        stats.errors = 4.0;
-        stats.requests_today = 980.0;
-        app.update(Msg::Cloud(Box::new(Cloud {
-            account: String::new(),
-            envs: [stats, EnvStats::default()],
-            month: crate::cf::Month {
-                observed_at: Some(Utc::now()),
-                requests: Some(41_000.0),
-                cpu_ms: Some(2_300_000.0),
-                d1_rows_read: Some(24_000_000.0),
-                d1_rows_written: Some(61_000.0),
-                d1_storage_bytes: Some(6.4e6),
-            },
-            problems: vec![],
-            traffic_ok: true,
-            d1_ok: true,
-            month_ok: true,
-        })));
-        let event = |level: &str, trigger: &str, message: &str| LogEvent {
-            time: Some(Utc::now()),
-            level: level.into(),
-            trigger: trigger.into(),
-            message: message.into(),
-            raw: json!({ "$metadata": { "level": level, "message": message, "trigger": trigger } }),
-        };
-        app.update(Msg::Logs(
-            0,
-            Ok(vec![
-                event("error", "GET /admin", "Meta Pixel statistics failed"),
-                event("info", "GET /", "ok"),
-            ]),
-        ));
-        app
-    }
+    use crate::demo::sample;
 
     fn health(app: &mut App, env: usize, probes: Vec<Probe>) {
         for (n, probe) in probes.into_iter().enumerate() {
@@ -2344,7 +2269,7 @@ pub mod tests {
     fn history_renders_the_report_and_scrolls_at_both_widths() {
         use crate::history::{Round, Store};
         let mut app = App::new();
-        app.archive = Some(Store::memory());
+        app.archive = Some(Store::in_memory());
         let now = Utc::now();
         for (min, failed) in [
             (50, vec!["Blog HTTP 500 · expected 200".to_owned()]),

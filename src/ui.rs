@@ -276,6 +276,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs => &[
             ("/", "search"),
             ("t", "range"),
+            ("l", "follow"),
+            ("space", "pause"),
             ("i", "request"),
             ("c", "ID"),
             ("y", "copy"),
@@ -990,7 +992,7 @@ fn level_style(level: &str) -> Style {
 
 /// What the fetched events cover: 24 hours, or less when the query hit its limit.
 fn log_span(app: &App) -> String {
-    match &app.logs[app.env] {
+    match app.sample() {
         Some(events) if events.len() >= LOG_LIMIT => {
             let since = events.last().map(log_time).unwrap_or_default();
             format!(
@@ -1154,8 +1156,20 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         log_span(app)
     };
+    let mode = if app.history.is_some() {
+        ""
+    } else if app.paused.is_some() {
+        "Paused · "
+    } else if app.follow && app.request.is_none() {
+        "Following · "
+    } else {
+        ""
+    };
     let mut block = panel(
-        &format!("Workers Logs · {} · {span} · {filter}", app.env_name()),
+        &format!(
+            "{mode}Workers Logs · {} · {span} · {filter}",
+            app.env_name()
+        ),
         "≡",
     );
     let events = app.visible_logs();
@@ -1282,6 +1296,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("/", "Logs: search loaded events, Enter applies, Esc cancels or clears"),
         key("t / d", "Send current search to Cloudflare for a range / since deploy"),
         key("r / Esc", "In a query: reload the snapshot / return to local logs"),
+        key("l / Space", "Live list: follow newest / pause or resume the sample"),
         key("n / N", "Next / previous search match"),
         key("f", "Logs: errors only"),
         key("p", "Logs: show or hide our own page probes"),

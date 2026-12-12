@@ -289,6 +289,19 @@ fn handle_key(
         KeyCode::Esc if app.history.is_some() => app.close_history(),
         KeyCode::Char('r') if app.history.is_some() => app.retry_history(),
         KeyCode::Char('/') if app.history.is_some() => {}
+        KeyCode::Char(' ' | 'l')
+            if app.tab == Tab::Logs && app.history.is_none() && app.request.is_none() =>
+        {
+            if code == KeyCode::Char(' ') {
+                app.toggle_pause();
+            } else {
+                app.follow = !app.follow;
+                if app.follow {
+                    app.paused = None;
+                    app.log_table.select(Some(0));
+                }
+            }
+        }
         KeyCode::Char('t' | 'd')
             if app.tab == Tab::Logs
                 && app.request.is_none()
@@ -547,6 +560,39 @@ mod tests {
         press(&mut app, KeyCode::Char('t'));
         press(&mut app, KeyCode::Char('3'));
         assert!(app.pending.is_none() && app.history.is_none());
+    }
+
+    #[test]
+    fn follow_and_pause_only_affect_the_live_list() {
+        let mut app = App::new();
+        app.tab = Tab::Logs;
+        let events = |n: usize| {
+            (1..=n)
+                .rev()
+                .map(|i| {
+                    cf::LogEvent::from(&serde_json::json!({
+                        "$metadata":{"requestId":i.to_string()}
+                    }))
+                })
+                .collect()
+        };
+        app.update(Msg::Logs(0, Ok(events(1))));
+        press(&mut app, KeyCode::Char('l'));
+        app.update(Msg::Logs(0, Ok(events(2))));
+        assert_eq!(app.selected_request_id(), Some("2"));
+        press(&mut app, KeyCode::Char(' '));
+        app.update(Msg::Logs(0, Ok(events(3))));
+        assert_eq!(app.visible_logs().len(), 2);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_request_id(), Some("3"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' '));
+        app.update(Msg::Logs(0, Ok(events(4))));
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_request_id(), Some("2"));
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.paused.is_none() && !app.follow && app.visible_logs().is_empty());
     }
 
     #[test]

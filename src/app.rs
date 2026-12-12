@@ -86,6 +86,8 @@ pub struct App {
     pub logs: [Option<Vec<LogEvent>>; 2],
     /// Why the latest logs refresh failed, cleared by the next good one.
     pub logs_error: [Option<String>; 2],
+    pub follow: bool,
+    pub paused: Option<Vec<LogEvent>>,
     pub time_picker: bool,
     pub history: Option<HistoryView>,
     pub pending: Option<LogQuery>,
@@ -137,6 +139,8 @@ impl App {
             no_cloud: None,
             logs: [None, None],
             logs_error: [None, None],
+            follow: false,
+            paused: None,
             time_picker: false,
             history: None,
             pending: None,
@@ -249,7 +253,9 @@ impl App {
             }
             Msg::Logs(env, Ok(events)) => {
                 // Keep the cursor on the same event, wherever the refresh moved it.
-                let selected = (env == self.env && self.history.is_none())
+                let active = env == self.env && self.history.is_none() && self.paused.is_none();
+                let follow = active && self.follow && self.request.is_none();
+                let selected = (active && !follow)
                     .then(|| self.selected_event().map(|e| e.raw.clone()))
                     .flatten();
                 self.logs[env] = Some(events);
@@ -257,7 +263,9 @@ impl App {
                 if env == self.env {
                     self.sync_group_selection();
                 }
-                if let Some(raw) = selected {
+                if follow {
+                    self.log_table.select(Some(0));
+                } else if let Some(raw) = selected {
                     self.restore_selection(&raw);
                 }
             }
@@ -403,16 +411,34 @@ impl App {
         }
     }
 
+    pub fn toggle_pause(&mut self) {
+        if self.paused.is_some() {
+            let selected = self.selected_event().map(|e| e.raw.clone());
+            self.paused = None;
+            if self.follow {
+                self.log_table.select(Some(0));
+            } else if let Some(raw) = selected {
+                self.restore_selection(&raw);
+            }
+        } else {
+            self.paused = self.logs[self.env].clone();
+        }
+    }
+
     pub fn sample(&self) -> Option<&[LogEvent]> {
         match &self.history {
             Some(view) => view.page.as_ref().map(|p| p.events.as_slice()),
-            None => self.logs[self.env].as_deref(),
+            None => self.paused.as_deref().or(self.logs[self.env].as_deref()),
         }
     }
 
     pub fn leave_logs(&mut self) {
         self.close_request();
         self.close_history();
+        self.follow = false;
+        if self.paused.is_some() {
+            self.toggle_pause();
+        }
         if let Some(view) = self.group.take() {
             self.search = view.search;
             self.log_table.select(Some(0));
@@ -461,6 +487,9 @@ impl App {
     pub fn next_match(&mut self, backwards: bool) {
         if self.search.is_empty() {
             return;
+        }
+        if self.request.is_none() && self.history.is_none() && self.paused.is_none() {
+            self.follow = false;
         }
         let count = self.visible_logs().len();
         if count > 0 {
@@ -536,6 +565,9 @@ impl App {
                 .min(groups.len().saturating_sub(1));
             self.selected_group = groups.get(index).map(|g| g.message.to_owned());
             return;
+        }
+        if self.request.is_none() && self.history.is_none() && self.paused.is_none() {
+            self.follow = false;
         }
         let count = self.visible_logs().len();
         if count == 0 {

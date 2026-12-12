@@ -52,6 +52,18 @@ impl Probe {
     pub fn ok(&self) -> bool {
         self.issue.is_none() && matches!(self.result, Ok((status, _)) if status == self.expected)
     }
+
+    /// Why the probe failed, without the page's label. None when it passed.
+    pub fn problem(&self) -> Option<String> {
+        if self.ok() {
+            return None;
+        }
+        Some(match (&self.result, &self.issue) {
+            (Ok((status, _)), Some(reason)) => format!("HTTP {status} · {reason}"),
+            (Ok((status, _)), None) => format!("HTTP {status} · expected {}", self.expected),
+            (Err(_), _) => "down".to_owned(),
+        })
+    }
 }
 
 /// An Access redirect points at the team's `*.cloudflareaccess.com` login.

@@ -23,6 +23,8 @@ pub enum Msg {
     Comparison(u64, Result<Box<Report>, String>),
     Performance(performance::Query, Result<performance::Report, String>),
     D1(performance::Query, Result<crate::d1::Report, String>),
+    /// A finished pass over one environment's checks, for the local history.
+    Round(usize, crate::history::Round),
     History(LogQuery, anyhow::Result<LogPage>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
@@ -37,6 +39,7 @@ pub enum Tab {
     Logs,
     Performance,
     D1,
+    History,
 }
 
 #[derive(Default)]
@@ -112,6 +115,16 @@ pub struct App {
     pub paused: Option<Vec<LogEvent>>,
     pub performance: performance::View,
     pub d1: crate::d1::View,
+    /// Local history. None until opened, and in tests.
+    pub archive: Option<crate::history::Store>,
+    /// Why the history could not be opened or written, cleared by the next good write.
+    pub archive_error: Option<String>,
+    notifier: crate::history::Notifier,
+    /// Confirmed degradations and recoveries not yet handed to `watch`.
+    pub alerts: Vec<String>,
+    pub history_days: i64,
+    pub history_text: Option<Result<String, String>>,
+    pub history_scroll: u16,
     pub time_picker: bool,
     pub history: Option<HistoryView>,
     pub pending: Option<LogQuery>,
@@ -172,6 +185,13 @@ impl App {
             paused: None,
             performance: Default::default(),
             d1: Default::default(),
+            archive: None,
+            archive_error: None,
+            notifier: Default::default(),
+            alerts: Vec::new(),
+            history_days: 7,
+            history_text: None,
+            history_scroll: 0,
             time_picker: false,
             history: None,
             pending: None,
@@ -250,6 +270,13 @@ impl App {
                 }
                 if traffic_now {
                     self.cloud_at = Some(Utc::now());
+                    for (env, stats) in new.envs.iter().enumerate() {
+                        let saved = self
+                            .archive
+                            .as_ref()
+                            .map(|s| s.add_snapshot(Utc::now(), env, stats));
+                        self.archived(saved);
+                    }
                 }
                 self.cloud = Some(new);
                 if let Some(view) = &self.deployment {
@@ -281,6 +308,14 @@ impl App {
             Msg::Performance(query, result) => {
                 if query.env == self.env {
                     self.performance.finish(query, result);
+                }
+            }
+            Msg::Round(env, round) => {
+                let saved = self.archive.as_ref().map(|s| s.add_round(env, &round));
+                self.archived(saved);
+                if let Some(alert) = self.notifier.see(env, &round) {
+                    self.notice = Some((alert.clone(), self.tick));
+                    self.alerts.push(alert);
                 }
             }
             Msg::D1(query, result) => {
@@ -389,6 +424,9 @@ impl App {
         self.env = (self.env + 1) % ENVS.len();
         self.performance = Default::default();
         self.d1 = Default::default();
+        if self.tab == Tab::History {
+            self.load_history();
+        }
         self.selected_group = None;
         self.sync_group_selection();
         self.log_table.select(Some(0));
@@ -473,6 +511,37 @@ impl App {
         self.deployment = None;
         self.tab = Tab::Performance;
         self.run_history('2');
+    }
+
+    fn archived(&mut self, saved: Option<anyhow::Result<()>>) {
+        match saved {
+            Some(Err(err)) => self.archive_error = Some(format!("History not saved: {err:#}")),
+            Some(Ok(())) => self.archive_error = None,
+            None => {}
+        }
+    }
+
+    pub fn open_history(&mut self) {
+        self.leave_logs();
+        self.deployment = None;
+        self.tab = Tab::History;
+        self.load_history();
+    }
+
+    pub fn load_history(&mut self) {
+        self.history_scroll = 0;
+        let to = Utc::now();
+        let from = to - chrono::Duration::days(self.history_days);
+        self.history_text = Some(match &self.archive {
+            Some(store) => store
+                .summary(self.env, from, to)
+                .map(|s| crate::history::markdown(self.env, &s))
+                .map_err(|e| format!("{e:#}")),
+            None => Err(self
+                .archive_error
+                .clone()
+                .unwrap_or_else(|| "History unavailable".into())),
+        });
     }
 
     pub fn open_d1(&mut self) {
@@ -807,15 +876,8 @@ impl App {
                 let Some(probe) = check.last.as_ref().filter(|p| !p.locked) else {
                     continue;
                 };
-                if !probe.ok() {
+                if let Some(detail) = probe.problem() {
                     score -= 20 / weight;
-                    let detail = match (&probe.result, &probe.issue) {
-                        (Ok((status, _)), Some(reason)) => format!("HTTP {status} · {reason}"),
-                        (Ok((status, _)), None) => {
-                            format!("HTTP {status} · expected {}", probe.expected)
-                        }
-                        (Err(_), _) => "down".to_owned(),
-                    };
                     reasons.push(format!("{} {label} {detail}", ENVS[env].name));
                 } else if probe.missed_again {
                     score -= 11 / weight;

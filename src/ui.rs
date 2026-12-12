@@ -53,6 +53,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Overview => draw_overview(frame, app, body),
         Tab::Performance => routes::draw(frame, app, body),
         Tab::D1 => queries::draw(frame, app, body),
+        Tab::History => draw_history(frame, app, body),
         Tab::Logs => draw_logs(frame, app, body),
     }
     draw_footer(frame, app, footer);
@@ -232,19 +233,23 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     ];
     spans.extend(tab("Overview", "1", app.tab == Tab::Overview));
     spans.extend(tab("Logs", "2", app.tab == Tab::Logs));
-    if area.width < 106 {
+    if area.width < 118 {
         spans.drain(0..2);
     }
-    // Narrow screens keep only the open tab once it is one of the later two.
-    let narrow = area.width < 90 && matches!(app.tab, Tab::Performance | Tab::D1);
+    let later = [
+        (Tab::Performance, "Performance", "3"),
+        (Tab::D1, "D1", "4"),
+        (Tab::History, "History", "5"),
+    ];
+    // Narrow screens keep only the open tab once it is one of the later ones.
+    let narrow = area.width < 102 && later.iter().any(|(t, ..)| *t == app.tab);
     if narrow {
         spans.clear();
     }
-    if !narrow || app.tab == Tab::Performance {
-        spans.extend(tab("Performance", "3", app.tab == Tab::Performance));
-    }
-    if !narrow || app.tab == Tab::D1 {
-        spans.extend(tab("D1", "4", app.tab == Tab::D1));
+    for (t, label, key) in later {
+        if !narrow || app.tab == t {
+            spans.extend(tab(label, key, app.tab == t));
+        }
     }
 
     let busy = if app.busy > 0 {
@@ -341,6 +346,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("S", "reverse"),
             ("t", "range"),
             ("r", "refresh"),
+        ],
+        Tab::History => &[
+            ("w", "7/30 days"),
+            ("j/k", "scroll"),
+            ("r", "reload"),
+            ("e", "env"),
         ],
         Tab::Logs if app.full_event.is_some() => {
             &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")]
@@ -479,6 +490,38 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// A section: a rounded box titled with an icon, a name and an optional note. Returns the inside.
+fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
+    let note = format!("{} · {} days · UTC", app.env_name(), app.history_days);
+    let inner = section(frame, area, "◷", "History", &note);
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(why) = &app.archive_error {
+        lines.push(Line::from(why.clone()).fg(YELLOW));
+    }
+    match &app.history_text {
+        None => lines.push(Line::from("Loading history…").fg(OVERLAY)),
+        Some(Err(why)) => lines.push(Line::from(why.clone()).fg(PEACH)),
+        // The report's Markdown, lightly styled: the environment is in the title already.
+        Some(Ok(text)) => lines.extend(
+            text.lines()
+                .skip(2)
+                .filter(|l| !l.starts_with("| ---"))
+                .map(|l| match l.strip_prefix("### ") {
+                    Some(h) => Line::from(h.to_owned()).fg(MAUVE).bold(),
+                    None if l.starts_with('|') => Line::from(
+                        l.trim_matches(|c| c == '|' || c == ' ')
+                            .replace(" | ", "   "),
+                    )
+                    .fg(SUBTEXT),
+                    None => Line::from(l.to_owned()),
+                }),
+        ),
+    }
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = (text.line_count(inner.width) as u16).saturating_sub(inner.height);
+    app.history_scroll = app.history_scroll.min(max);
+    frame.render_widget(text.scroll((app.history_scroll, 0)), inner);
+}
+
 fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -> Rect {
     let mut heading = vec![
         Span::styled(format!(" {icon} "), Style::new().fg(MAUVE)),
@@ -1803,7 +1846,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
     }
     lines.extend([
         key("j/k, Enter", "Overview: select an error group and open its logs"),
-        key("1 / 2 / 3 / 4", "Overview / Logs / Performance / D1 (Tab cycles)"),
+        key("1 – 5", "Overview / Logs / Performance / D1 / History (Tab cycles)"),
         key("s / S","Performance: cycle sort column / reverse order"),
         key("w", "Routes / slowest requests · Enter inspects a slow request"),
         key("t / r","Performance: choose a window / refresh the window"),
@@ -1811,6 +1854,9 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("s / S / t", "D1: sort / reverse / window; one row per query pattern"),
         muted("  Literals show as ?. ! marks 100+ rows read per call and 10× more").into(),
         muted("  read than returned: a likely full scan. Table sizes are unavailable.").into(),
+        key("w / r", "History: 7 or 30 days / reload. zaws-cli report --days 7 prints it"),
+        muted("  Uptime counts observed time only; gaps are listed separately.").into(),
+        muted("  zaws-cli watch --notify records headless and alerts on macOS.").into(),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2215,6 +2261,52 @@ mod tests {
     }
 
     #[test]
+    fn history_renders_the_report_and_scrolls_at_both_widths() {
+        use crate::history::{Round, Store};
+        let mut app = App::new();
+        app.archive = Some(Store::memory());
+        let now = Utc::now();
+        for (min, failed) in [
+            (50, vec!["Blog HTTP 500 · expected 200".to_owned()]),
+            (40, vec![]),
+            (30, vec![]),
+        ] {
+            let round = Round {
+                at: now - chrono::Duration::minutes(min),
+                every: 600,
+                checked: 8,
+                failed,
+            };
+            app.update(Msg::Round(0, round));
+        }
+        app.open_history();
+        for (width, height) in [(52, 16), (135, 40)] {
+            let screen = render_at(&mut app, width, height);
+            for expected in [
+                "History",
+                "7 days",
+                "Observed uptime",
+                "Incidents",
+                "Blog HTTP 500",
+            ] {
+                assert!(screen.contains(expected), "{expected} missing in {screen}");
+            }
+            assert!(!screen.contains("| ---"));
+        }
+        app.history_scroll = u16::MAX;
+        let screen = render_at(&mut app, 52, 16);
+        // Scrolled to the end: the gap list shows and the summary has moved off.
+        assert!(
+            screen.contains("Largest gaps") && !screen.contains("Observed uptime"),
+            "{screen}"
+        );
+        app.archive = None;
+        app.archive_error = Some("History not saved: disk full".into());
+        app.load_history();
+        assert!(render_at(&mut app, 80, 20).contains("disk full"));
+    }
+
+    #[test]
     fn d1_renders_patterns_scans_and_stale_results_at_both_widths() {
         let mut app = App::new();
         app.open_d1();
@@ -2242,10 +2334,14 @@ mod tests {
             }
             assert!(!screen.contains("secret"), "literal shown in {screen}");
         }
-        for width in [90, 106] {
+        let narrow = render_at(&mut app, 90, 30);
+        assert!(narrow.contains("4 D1") && !narrow.contains("3 Performance"));
+        for width in [102, 118] {
             let screen = render_at(&mut app, width, 30);
             assert!(
-                screen.contains("3 Performance") && screen.contains("4 D1"),
+                screen.contains("3 Performance")
+                    && screen.contains("4 D1")
+                    && screen.contains("5 History"),
                 "{screen}"
             );
             if width > 100 {

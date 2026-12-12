@@ -39,6 +39,20 @@ Each row is a query pattern from [D1 query insights](https://developers.cloudfla
 
 `!` marks a likely full scan: at least 100 rows read per call and ten times more rows read than returned. Check those statements for a missing index. Per-table sizes are not shown: D1 has no `dbstat`, and counting rows would bill a full read of every table.
 
+## History, watch and reports
+
+The dashboard and `zaws-cli watch` record each probe round, the deployments and a per-environment snapshot (24-hour requests and errors, D1 size) in a local SQLite file, `~/Library/Application Support/zaws-cli/history.sqlite3`. Set `ZAWS_HISTORY` to use another path. Rows older than 90 days are deleted on start. Failed checks are stored as labels such as `Blog HTTP 500 · expected 200`. Page bodies, logs and credentials are not stored. If the file cannot be opened or written, the app keeps running and History shows why.
+
+Press `5` for History. It summarises the past 7 days for the selected environment, and `w` switches to 30 days. Each round counts for the time until the next one, at most twice its interval. Uptime is healthy time over observed time. Unobserved time is listed as monitoring gaps and never counts as healthy. Rounds where every page sat behind the Access login are unobserved. An incident runs from the first failed round to the next passing round. If monitoring stops during an incident, the report shows a lower bound and leaves it out of mean recovery.
+
+```sh
+zaws-cli watch             # probe and refresh analytics without a screen, printing each round
+zaws-cli watch --notify    # also send macOS notifications
+zaws-cli report --days 7   # Markdown summary of both environments, 1 to 90 days
+```
+
+`watch` uses the dashboard's intervals and makes the same requests. Running it next to the dashboard doubles the probes. It alerts once when an environment fails two rounds in a row and once when it recovers. Invalid arguments exit with code 2.
+
 ## Comparing deployments
 
 A ◆ on Traffic marks an hour with a deployment. Press `D` on Overview to compare the latest five deployed versions. Use `j`/`k` to select a version, `e` to switch environments, `r` to rerun the comparison and PgUp/PgDn to scroll. Enter opens logs filtered by the full [Worker version ID](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) for that rollout, up to the next deployment. Events without a version ID may be absent. Escape returns to the comparison and restores your previous log filters.
@@ -160,6 +174,6 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 ## Test
 
 ```sh
-cargo test                      # renders all four tabs with sample data at several sizes, checks the health score and keys
+cargo test                      # renders all five tabs with sample data at several sizes, checks the health score and keys
 cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment, performance and D1 queries
 ```

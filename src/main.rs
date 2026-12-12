@@ -13,6 +13,7 @@ mod d1;
 mod deployment;
 mod export;
 mod health;
+mod history;
 mod logo;
 mod performance;
 mod ui;
@@ -75,13 +76,28 @@ fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<Ato
         let mcp_key = config::mcp_key(env.name);
         loop {
             let _ = tx.send(Msg::Busy(true));
+            let mut round = history::Round {
+                at: chrono::Utc::now(),
+                every: every.load(Ordering::Relaxed) as i64,
+                checked: 0,
+                failed: Vec::new(),
+            };
             // One message per probe, so a hanging page does not hold back the others.
             let probes = health::probe_all(&agent, env.url, access.as_ref(), mcp_key.as_deref());
             for (n, probe) in probes.enumerate() {
+                if !probe.locked {
+                    round.checked += 1;
+                    if let Some(problem) = probe.problem() {
+                        round
+                            .failed
+                            .push(format!("{} {problem}", config::CHECKS[n].0));
+                    }
+                }
                 if tx.send(Msg::Health(i, n, probe)).is_err() {
                     return;
                 }
             }
+            let _ = tx.send(Msg::Round(i, round));
             let _ = tx.send(Msg::Busy(false));
             if !wait_probe(&trigger, &every) {
                 return;
@@ -204,6 +220,130 @@ fn spawn_cloud(
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => dashboard(),
+        ["watch"] => watch(false),
+        ["watch", "--notify"] => watch(true),
+        ["report"] => report(7),
+        ["report", "--days", n] => match n.parse() {
+            Ok(days @ 1..=90) => report(days),
+            _ => usage(),
+        },
+        _ => usage(),
+    }
+}
+
+fn usage() -> Result<()> {
+    eprintln!("usage: zaws-cli [watch [--notify] | report [--days 1-90]]");
+    std::process::exit(2)
+}
+
+fn open_archive(app: &mut App) {
+    match history::path().and_then(|path| history::Store::open(&path)) {
+        Ok(store) => app.archive = Some(store),
+        Err(err) => app.archive_error = Some(format!("History unavailable: {err:#}")),
+    }
+}
+
+/// Markdown for both environments over the past `days`, from the local history only.
+fn report(days: i64) -> Result<()> {
+    let store = history::Store::open(&history::path()?)?;
+    let to = chrono::Utc::now();
+    let from = to - chrono::Duration::days(days);
+    println!("# zaws report: past {days} days\n");
+    for env in 0..ENVS.len() {
+        println!("{}", history::markdown(env, &store.summary(env, from, to)?));
+    }
+    Ok(())
+}
+
+/// The dashboard's probes and Cloudflare refresh without a screen: records history and alerts.
+fn watch(notify: bool) -> Result<()> {
+    let mut app = App::new();
+    open_archive(&mut app);
+    let (tx, rx) = mpsc::channel();
+    // Held so the probe and analytics threads keep their schedules. Logs load once, then stop.
+    let mut triggers = Vec::new();
+    for (i, env) in ENVS.iter().enumerate() {
+        let (go, wait) = mpsc::channel();
+        triggers.push(go);
+        spawn_health(
+            i,
+            tx.clone(),
+            wait,
+            Arc::new(AtomicU64::new(env.probe_every_secs)),
+        );
+    }
+    let (cloud_go, cloud_rx) = mpsc::channel();
+    triggers.push(cloud_go);
+    spawn_cloud(
+        tx,
+        cloud_rx,
+        mpsc::channel().1,
+        mpsc::channel().1,
+        mpsc::channel().1,
+    );
+    match &app.archive_error {
+        Some(why) => eprintln!("{why}"),
+        None => println!("Recording to {}", history::path()?.display()),
+    }
+    println!(
+        "Watching {}. Ctrl-C stops.",
+        ENVS.map(|e| e.name).join(" and ")
+    );
+    let mut shown_error = app.archive_error.clone();
+    for msg in rx {
+        if let Msg::Round(env, round) = &msg {
+            println!(
+                "{} {} {}/{} passed{}",
+                round.at.format("%m-%d %H:%M UTC"),
+                ENVS[*env].name,
+                round.checked as usize - round.failed.len(),
+                round.checked,
+                if round.failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", round.failed.join("; "))
+                }
+            );
+        }
+        app.update(msg);
+        if app.archive_error != shown_error {
+            shown_error = app.archive_error.clone();
+            eprintln!(
+                "{}",
+                shown_error.as_deref().unwrap_or("History saved again")
+            );
+        }
+        for alert in app.alerts.drain(..) {
+            println!("! {alert}");
+            if notify && !notify_mac(&alert) {
+                eprintln!("Could not send a notification (osascript)");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The text goes in as an argument, never into the script, so it cannot break out of it.
+fn notify_mac(text: &str) -> bool {
+    Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title \"zaws\"",
+            "-e",
+            "end run",
+            text,
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn dashboard() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let (prod_go, prod_rx) = mpsc::channel();
     let (staging_go, staging_rx) = mpsc::channel();
@@ -221,12 +361,15 @@ fn main() -> Result<()> {
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
 
     let mut app = App::new();
+    open_archive(&mut app);
     let started = Instant::now();
     ratatui::run(|terminal| -> Result<()> {
         while !app.quit {
             while let Ok(msg) = rx.try_recv() {
                 app.update(msg);
             }
+            // Alerts already showed as a notice; only `watch` sends them on.
+            app.alerts.clear();
             if let Some(view) = &mut app.deployment
                 && std::mem::take(&mut view.pending)
                 && let Ok(windows) = view.windows
@@ -475,9 +618,10 @@ fn handle_key(
     if app.tab == Tab::D1 && !matches!(code, KeyCode::Char('q' | '?')) {
         let view = &mut app.d1;
         match code {
-            KeyCode::Char('1') | KeyCode::Tab | KeyCode::Esc => app.tab = Tab::Overview,
+            KeyCode::Char('1') | KeyCode::Esc => app.tab = Tab::Overview,
             KeyCode::Char('2') => app.tab = Tab::Logs,
             KeyCode::Char('3') | KeyCode::BackTab => app.open_performance(),
+            KeyCode::Char('5') | KeyCode::Tab => app.open_history(),
             KeyCode::Char('t') => app.time_picker = true,
             KeyCode::Char('d') => app.run_history('d'),
             KeyCode::Char('r' | 'e') => {
@@ -505,6 +649,30 @@ fn handle_key(
             KeyCode::PageDown => view.move_by(10),
             KeyCode::Char('g') | KeyCode::Home => view.move_by(isize::MIN),
             KeyCode::Char('G') | KeyCode::End => view.move_by(isize::MAX),
+            _ => {}
+        }
+        return;
+    }
+    if app.tab == Tab::History && !matches!(code, KeyCode::Char('q' | '?')) {
+        match code {
+            KeyCode::Char('1') | KeyCode::Tab | KeyCode::Esc => app.tab = Tab::Overview,
+            KeyCode::Char('2') => app.tab = Tab::Logs,
+            KeyCode::Char('3') => app.open_performance(),
+            KeyCode::Char('4') | KeyCode::BackTab => app.open_d1(),
+            KeyCode::Char('w') => {
+                app.history_days = if app.history_days == 7 { 30 } else { 7 };
+                app.load_history();
+            }
+            KeyCode::Char('r') => app.load_history(),
+            KeyCode::Char('e') => app.switch_environment(),
+            KeyCode::Char('j') | KeyCode::Down => app.history_scroll += 1,
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.history_scroll = app.history_scroll.saturating_sub(1)
+            }
+            KeyCode::PageDown => app.history_scroll += 10,
+            KeyCode::PageUp => app.history_scroll = app.history_scroll.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => app.history_scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => app.history_scroll = u16::MAX,
             _ => {}
         }
         return;
@@ -578,9 +746,10 @@ fn handle_key(
         }
         KeyCode::Char('3') => app.open_performance(),
         KeyCode::Char('4') => app.open_d1(),
+        KeyCode::Char('5') => app.open_history(),
         KeyCode::Tab if app.tab == Tab::Overview => app.tab = Tab::Logs,
         KeyCode::BackTab if app.tab == Tab::Logs => app.leave_logs(),
-        KeyCode::BackTab => app.open_d1(),
+        KeyCode::BackTab => app.open_history(),
         KeyCode::Tab => app.open_performance(),
         KeyCode::Char('1') => app.leave_logs(),
         KeyCode::Char('2') => app.tab = Tab::Logs,
@@ -950,7 +1119,15 @@ mod tests {
         app.update(Msg::D1(prod, Ok(Default::default())));
         assert!(app.d1.loading.is_none() && app.d1.snapshot.is_some());
         press(&mut app, KeyCode::Tab);
+        assert!(app.tab == Tab::History);
+        // Tests have no history file: the tab explains instead of failing.
+        assert!(matches!(&app.history_text, Some(Err(why)) if why.contains("unavailable")));
+        press(&mut app, KeyCode::Char('w'));
+        assert_eq!(app.history_days, 30);
+        press(&mut app, KeyCode::Tab);
         assert!(app.tab == Tab::Overview);
+        press(&mut app, KeyCode::BackTab);
+        assert!(app.tab == Tab::History);
         press(&mut app, KeyCode::BackTab);
         assert!(app.tab == Tab::D1);
         press(&mut app, KeyCode::BackTab);

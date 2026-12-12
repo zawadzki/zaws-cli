@@ -131,6 +131,8 @@ pub struct App {
     notifier: crate::history::Notifier,
     /// Confirmed degradations and recoveries not yet handed to `watch`.
     pub alerts: Vec<String>,
+    /// The Overview panel shown full size, an index into `ui::ZOOM`.
+    pub zoom: Option<usize>,
     pub history_days: i64,
     pub history_text: Option<Result<String, String>>,
     pub history_scroll: u16,
@@ -198,6 +200,7 @@ impl App {
             archive_error: None,
             notifier: Default::default(),
             alerts: Vec::new(),
+            zoom: None,
             history_days: 7,
             history_text: None,
             history_scroll: 0,

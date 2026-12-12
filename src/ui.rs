@@ -314,10 +314,18 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Overview if app.comparison.is_some() => {
             &[("esc", "back"), ("j/k", "page"), ("r", "refresh")]
         }
+        Tab::Overview if app.zoom.is_some() => &[
+            ("z", "next panel"),
+            ("esc", "all panels"),
+            ("enter", "errors"),
+            ("e", "env"),
+            ("r", "refresh"),
+        ],
         Tab::Overview => &[
             ("D", "deploys"),
             ("v", "compare"),
             ("u", "usage"),
+            ("z", "zoom"),
             ("e", "env"),
             ("r", "refresh"),
             ("p", &probe),
@@ -408,6 +416,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Line::from(right), right_area);
 }
 
+/// Overview panels `z` steps through, one at a time across the whole tab.
+pub const ZOOM: [&str; 5] = ["Pages", "Traffic", "Errors", "Worker", "Paid plan"];
+
 fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     const TRAFFIC: u16 = 11;
     const PANEL: u16 = 8; // Worker and Paid plan: six rows and a border
@@ -425,6 +436,21 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
         let right = pages_height + PANEL + if errors { ERRORS } else { 0 };
         left.max(right)
     };
+    let stats = app
+        .cloud
+        .as_ref()
+        .filter(|c| c.traffic_ok)
+        .map(|c| &c.envs[app.env]);
+    if let Some(zoom) = app.zoom {
+        match ZOOM[zoom] {
+            "Pages" => draw_pages(frame, app, area),
+            "Traffic" => draw_traffic(frame, app, stats, area),
+            "Errors" => draw_recent(frame, app, area),
+            "Worker" => draw_worker(frame, app, stats, area),
+            _ => draw_quotas(frame, app, app.cloud.as_ref(), area),
+        }
+        return;
+    }
     let h = area.height;
     let (show_traffic, show_errors, show_paid) = match () {
         _ if h >= TRAFFIC + need(true, true) => (true, true, true),
@@ -468,11 +494,6 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
         draw_status(frame, app, status);
     }
     draw_pages(frame, app, pages);
-    let stats = app
-        .cloud
-        .as_ref()
-        .filter(|c| c.traffic_ok)
-        .map(|c| &c.envs[app.env]);
     if show_traffic {
         draw_traffic(frame, app, stats, traffic);
     }
@@ -487,7 +508,6 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// A section: a rounded box titled with an icon, a name and an optional note. Returns the inside.
 fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
     let note = format!("{} · {} days · UTC", app.env_name(), app.history_days);
     let inner = section(frame, area, "◷", "History", &note);
@@ -520,6 +540,7 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(text.scroll((app.history_scroll, 0)), inner);
 }
 
+/// A section: a rounded box titled with an icon, a name and an optional note. Returns the inside.
 fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -> Rect {
     let mut heading = vec![
         Span::styled(format!(" {icon} "), Style::new().fg(MAUVE)),
@@ -1857,6 +1878,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         muted("  zaws-cli watch --notify records headless and alerts on macOS.").into(),
         muted("  zaws-cli status [--json] / doctor: one-shot health / setup checks.").into(),
         key("o", "Open this tab's page in the Cloudflare dashboard"),
+        key("z", "Overview: one panel full size, z steps on, Esc shows all"),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2003,7 +2025,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::app::Msg;
     use crate::cf::{D1, Deploy, LogEvent};
@@ -2104,7 +2126,7 @@ mod tests {
         render_at(app, 130, 42)
     }
 
-    fn render_at(app: &mut App, w: u16, h: u16) -> String {
+    pub fn render_at(app: &mut App, w: u16, h: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| draw(f, app)).unwrap();
         let buffer = terminal.backend().buffer().clone();

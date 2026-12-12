@@ -650,6 +650,12 @@ fn handle_key(
         KeyCode::Esc if app.group.is_some() => app.leave_logs(),
         KeyCode::Char('f' | 'p') if app.group.is_some() => {}
         KeyCode::Enter if app.tab == Tab::Overview => app.open_group(),
+        KeyCode::Char('z') if app.tab == Tab::Overview => {
+            app.zoom = app
+                .zoom
+                .map_or(Some(0), |i| Some(i + 1).filter(|&n| n < ui::ZOOM.len()));
+        }
+        KeyCode::Esc if app.tab == Tab::Overview && app.zoom.is_some() => app.zoom = None,
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => app.confirm_quit = true,
         KeyCode::Char('?') => {
@@ -953,6 +959,27 @@ mod tests {
         assert!(app.deployment.is_none() && app.env == 1);
         press(&mut app, KeyCode::Char('D'));
         assert!(app.deployment.is_none());
+    }
+
+    #[test]
+    fn zoom_steps_through_overview_panels_and_escape_restores() {
+        let mut app = App::new();
+        let mut seen = Vec::new();
+        for _ in 0..ui::ZOOM.len() {
+            press(&mut app, KeyCode::Char('z'));
+            seen.push(ui::ZOOM[app.zoom.unwrap()]);
+            // Each panel takes the whole tab, even one a short terminal drops.
+            let screen = ui::tests::render_at(&mut app, 80, 14);
+            assert!(screen.contains(seen.last().unwrap()), "{screen}");
+        }
+        assert_eq!(seen, ui::ZOOM);
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!(app.zoom, None);
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.zoom.is_none() && !app.confirm_quit);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.confirm_quit);
     }
 
     #[test]

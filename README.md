@@ -13,6 +13,8 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
 
+On Overview, `z` shows one panel across the whole tab, which helps on short terminals that drop panels. Press `z` again to step through Pages, Traffic, Errors, Worker and Paid plan, and Escape to return to all panels.
+
 ## Ranking route performance
 
 Press `3` for Performance. The initial query covers the past hour for the selected environment. Use `t` for 15 minutes, one hour, 24 hours or since deployment. Press `e` to change environments and `r` to refresh. A failed refresh marks the previous results stale and keeps their original UTC window.

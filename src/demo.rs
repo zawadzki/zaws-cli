@@ -30,8 +30,12 @@ pub fn sample() -> App {
             })
             .collect::<Vec<_>>()
     };
-    for _ in 0..30 {
-        for (n, probe) in probes(false).into_iter().enumerate() {
+    for round in 0..30 {
+        for (n, mut probe) in probes(false).into_iter().enumerate() {
+            // Earlier rounds vary, so the latency history has a shape; the last one reads 180 ms.
+            if round < 29 {
+                probe.result = Ok((probe.expected, 110 + (round * 37 + n * 53) as u64 % 150));
+            }
             app.update(Msg::Health(0, n, probe));
         }
     }

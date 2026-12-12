@@ -2267,6 +2267,49 @@ pub mod tests {
             .join("\n")
     }
 
+    /// Writes the demo's Overview as coloured HTML for the README screenshot, with the logo on its
+    /// first frame, facing the viewer. Open it in a browser (or headless Chrome) and capture it.
+    #[test]
+    #[ignore]
+    fn screenshot_html() {
+        let mut app = crate::demo::app();
+        (app.demo, app.notice, app.tick) = (false, None, 0);
+        let (w, h) = (120, 42);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let rgb = |c: Color, default: &str| match c {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::Black => "#1e1e2e".to_owned(),
+            _ => default.to_owned(),
+        };
+        let mut html = String::from(
+            "<!DOCTYPE html><meta charset=utf-8><body style='margin:0;background:#1e1e2e'>\
+             <pre style='margin:0;padding:24px 32px;font:15px/1.3 \"JetBrains Mono\",monospace;color:#cdd6f4'>",
+        );
+        for row in terminal.backend().buffer().content.chunks(w as usize) {
+            for c in row {
+                let text = match c.symbol() {
+                    "<" => "&lt;",
+                    ">" => "&gt;",
+                    "&" => "&amp;",
+                    s => s,
+                };
+                let bold = if c.modifier.contains(Modifier::BOLD) {
+                    "font-weight:bold;"
+                } else {
+                    ""
+                };
+                html += &format!(
+                    "<span style='display:inline-block;width:1ch;{bold}color:{};background:{}'>{text}</span>",
+                    rgb(c.fg, "#cdd6f4"),
+                    rgb(c.bg, "transparent")
+                );
+            }
+            html.push('\n');
+        }
+        std::fs::write("target/screenshot.html", html + "</pre>").unwrap();
+    }
+
     fn forecast_screen(app: &App, now: DateTime<Utc>, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal

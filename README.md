@@ -15,7 +15,9 @@ When a Cloudflare call fails, its panels keep the last numbers they had and the 
 
 On Overview, `z` shows one panel across the whole tab, which helps on short terminals that drop panels. Press `z` again to step through Pages, Traffic, Errors, Worker and Paid plan, and Escape to return to all panels.
 
-Press `:` for the command palette. Type letters of a command in order (`dpl` finds Deployments), pick with ↑/↓ and press Enter. Each command sends the same keys it lists, so it behaves exactly like pressing them.
+Press `:` for the command palette. Type letters of a command in order (`dpl` finds Deployments), pick with ↑/↓ and press Enter. Each command sends the keys listed beside it.
+
+`o` opens the matching Cloudflare dashboard page in your browser: the Worker from Overview and History, Workers Observability from Logs and Performance, and the selected database from D1. It works after the first successful Cloudflare refresh.
 
 ## Ranking route performance
 
@@ -94,7 +96,7 @@ Actual charges can differ because of sampling, usage changes, billing dates and 
 
 Press `v` on Overview to compare the latest production and staging probes side by side. Use `j` and `k` to see the selected check’s full result, then Escape to return. Each column shows its last update age. The two environments run on separate schedules. The times in milliseconds measure when the response headers are available and when the download finishes. Header time is an upper bound on time to first byte. Both measurements exclude content validation.
 
-Each check reuses the response body. A page can fail with HTTP 200. The Pages panel and help show the reason.
+Each check also reads the response body, so a page can fail with HTTP 200. The Pages panel and help show why.
 
 | Page | Expected content |
 | --- | --- |
@@ -121,12 +123,14 @@ Press `x` to preview a local export of every filtered row, then Enter to save it
 
 ## Dashboard layout
 
-The layout is tested at half a laptop screen (85 × 44) and down to 60 columns. Narrower terminals shorten text instead of letting it overlap:
+The layout is tested at half a laptop screen (85 × 44) and down to 60 columns. On narrower terminals, text gets shorter so nothing overlaps:
 - The header shortens tab names (`3 Perf`), then shows only the open tab's name. All five numbers stay.
 - The footer shows only whole key hints and keeps `? help`.
 - Long values end in `…`. Status codes and times are never cut.
 
 Small terminals drop whole panels, in this order: the logo, Traffic, Errors, Paid plan. Pages keeps its rows first. If even those don't fit, the last row says `+N more`, in red when one of the hidden checks is failing. Help scrolls with `j`/`k`.
+
+## Environments
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. They answer only on their custom domains, `zawdam.dev` and `staging.zawdam.dev`; workers.dev is off.
 
@@ -159,7 +163,7 @@ zaws-cli
 
 To run without installing, use `cargo run --release`.
 
-`zaws-cli demo` opens the dashboard with sample data from the tests: both environments, traffic, logs, a week of history with one outage and one gap, and answers for Performance, D1 and deployment comparisons. It makes no network requests, needs no token and keeps history in memory. A yellow DEMO badge marks it. Use it for screenshots or to try the keys.
+`zaws-cli demo` opens the dashboard with the sample data the tests use: both environments, traffic, logs, a week of history with one outage and one gap, and answers for Performance, D1 and deployment comparisons. It makes no network requests, needs no token and keeps history in memory. A yellow DEMO badge marks it. Use it for screenshots or to try the keys.
 
 Without a Cloudflare API token, the app runs only the page probes. Press `?` in the app for keyboard shortcuts and setup instructions.
 
@@ -168,18 +172,16 @@ Without a Cloudflare API token, the app runs only the page probes. Press `?` in 
 ```sh
 zaws-cli status          # probe both sites and load Cloudflare once, then exit
 zaws-cli status --json   # the same as JSON: score, grade, reasons, every check and Cloudflare's state
-zaws-cli doctor          # check credentials, token permissions, Access, MCP keys and the history file
+zaws-cli doctor          # check credentials, token permissions, Access, MCP keys, the thresholds file and history
 ```
 
 `status` uses the dashboard's health score and does not record history.
 
-In the dashboard, `o` opens the matching Cloudflare dashboard page in your browser. Overview and History open the Worker, Logs and Performance open Workers Observability, and D1 opens the selected database. The link needs one successful Cloudflare refresh.
-
 | Exit code | `status` | `doctor` |
 | --- | --- | --- |
-| 0 | All clear (score 90–100) | Every check passed or is optional and unset |
-| 1 | Degraded (70–89) | A check failed |
-| 2 | Trouble (below 70) | – |
+| 0 | All clear (score 90 to 100) | Every check passed or is optional and unset |
+| 1 | Degraded (70 to 89) | A check failed |
+| 2 | Trouble (below 70) | Not used |
 | 64 | Invalid arguments | Invalid arguments |
 | 78 | Invalid thresholds file | Invalid thresholds file |
 
@@ -206,7 +208,7 @@ Under My Profile, open API Tokens, choose Create Token, then Custom token. Give 
 | --- | --- |
 | Account · Account Analytics · Read | traffic, CPU, D1 usage and query insights |
 | Account · Workers Scripts · Read | deployments |
-| Account · D1 · Read | database size and tables |
+| Account · D1 · Read | database size, and the cache and publish times on Traffic |
 | Account · Workers Observability · Read | [Workers Logs queries](https://developers.cloudflare.com/api/observability/telemetry/methods/query/) |
 
 Store the token in the macOS Keychain so the app can find it:
@@ -223,3 +225,5 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 cargo test                      # renders all five tabs with sample data at several sizes, checks the health score and keys
 cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment, performance and D1 queries
 ```
+
+`docs/screenshot.png` is the demo's Overview at 120 × 42 with the logo facing front. To redo it, run `cargo test screenshot_html -- --ignored`, which writes `target/screenshot.html`, then capture that page in a browser.

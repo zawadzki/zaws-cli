@@ -216,42 +216,47 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         Mood::Warn => "Degraded",
         Mood::Bad => "Trouble",
     };
-    let tab = |label: &str, key: &str, on: bool| {
-        let style = if on {
-            Style::new().fg(MAUVE).bold().underlined()
-        } else {
-            Style::new().fg(SUBTEXT)
-        };
-        vec![
-            muted(format!("{key} ")),
-            Span::styled(label.to_owned(), style),
-            Span::raw("   "),
-        ]
-    };
-    let mut spans = vec![
-        Span::styled(" ☁ zaws ", Style::new().fg(LAVENDER).bold()),
-        muted("zawdam.dev   "),
+    const TABS: [(Tab, &str, &str); 5] = [
+        (Tab::Overview, "Overview", "Overview"),
+        (Tab::Logs, "Logs", "Logs"),
+        (Tab::Performance, "Performance", "Perf"),
+        (Tab::D1, "D1", "D1"),
+        (Tab::History, "History", "Hist"),
     ];
-    spans.extend(tab("Overview", "1", app.tab == Tab::Overview));
-    spans.extend(tab("Logs", "2", app.tab == Tab::Logs));
-    if area.width < 118 {
-        spans.drain(0..2);
-    }
-    let later = [
-        (Tab::Performance, "Performance", "3"),
-        (Tab::D1, "D1", "4"),
-        (Tab::History, "History", "5"),
-    ];
-    // Narrow screens keep only the open tab once it is one of the later ones.
-    let narrow = area.width < 102 && later.iter().any(|(t, ..)| *t == app.tab);
-    if narrow {
-        spans.clear();
-    }
-    for (t, label, key) in later {
-        if !narrow || app.tab == t {
-            spans.extend(tab(label, key, app.tab == t));
+    // 0 full names, 1 short names, 2 only the open tab named, 3 numbers only.
+    // Every number always shows; `open` is the tab drawn as selected.
+    let tabs = |brand: bool, names: usize, open: Tab| {
+        let mut spans = Vec::new();
+        if brand {
+            spans.push(Span::styled(" ☁ zaws ", Style::new().fg(LAVENDER).bold()));
+            spans.push(muted("zawdam.dev   "));
         }
-    }
+        for (i, (t, full, short)) in TABS.into_iter().enumerate() {
+            let on = open == t;
+            let style = if on {
+                Style::new().fg(MAUVE).bold().underlined()
+            } else {
+                Style::new().fg(SUBTEXT)
+            };
+            let label = match names {
+                0 => full,
+                1 => short,
+                2 if on => full,
+                _ => "",
+            };
+            if label.is_empty() {
+                spans.push(Span::styled(
+                    format!("{}", i + 1),
+                    if on { style } else { Style::new().fg(OVERLAY) },
+                ));
+            } else {
+                spans.push(muted(format!("{} ", i + 1)));
+                spans.push(Span::styled(label, style));
+            }
+            spans.push(Span::raw(if names == 0 { "   " } else { "  " }));
+        }
+        Line::from(spans)
+    };
 
     let busy = if app.busy > 0 {
         SPINNER[(app.tick as usize) % SPINNER.len()]
@@ -283,14 +288,37 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         muted(status),
         Span::styled(format!("  {busy} "), Style::new().fg(MAUVE)),
     ]);
-    // The tabs stop where the status starts, so a narrow terminal cuts them off instead of overlapping.
+    // Shorter forms for less space: without the "Health" label, then without the grade word.
+    let mut compact = right.clone();
+    compact.spans[3] = Span::raw("  ");
+    let mut minimal = compact.clone();
+    minimal.spans[6] = Span::raw("");
+    minimal.spans[7] = Span::raw("");
+    // The richest tabs and status that fit side by side, so nothing is cut or overlaps.
+    // Measured with the longest tab name open, so the header does not change between tabs.
+    let fits = |brand, names, right: &Line| {
+        tabs(brand, names, Tab::Performance).width() + right.width() < top.width as usize
+    };
+    let (brand, names, right) = [
+        (true, 0, &right),
+        (false, 0, &right),
+        (false, 0, &compact),
+        (false, 1, &right),
+        (false, 1, &compact),
+        (false, 2, &compact),
+        (false, 2, &minimal),
+    ]
+    .into_iter()
+    .find(|(b, n, r)| fits(*b, *n, r))
+    .unwrap_or((false, 3, &minimal));
+    let tabs = tabs(brand, names, app.tab);
     let [tabs_area, right_area] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(right.width() as u16),
     ])
     .areas(top);
-    frame.render_widget(Line::from(spans), tabs_area);
-    frame.render_widget(right, right_area);
+    frame.render_widget(tabs, tabs_area);
+    frame.render_widget(right.clone(), right_area);
     frame.render_widget(Line::from(muted("─".repeat(rule.width as usize))), rule);
 }
 
@@ -395,14 +423,23 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("p", "probes"),
         ],
     };
-    let mut spans = vec![Span::raw(" ")];
-    for (i, (key, what)) in keys.iter().enumerate() {
-        if i > 0 {
-            spans.push(muted("  │  "));
+    let hints = |room: usize, gap: &'static str| {
+        let mut spans = vec![Span::raw(" ")];
+        let mut used = 1;
+        for (i, (key, what)) in keys.iter().enumerate() {
+            let sep = if i > 0 { gap } else { "" };
+            let width = sep.chars().count() + key.chars().count() + 1 + what.chars().count();
+            // Whole hints only: a cut-off hint reads as part of the status next to it.
+            if used + width > room {
+                break;
+            }
+            used += width;
+            spans.push(muted(sep));
+            spans.push(Span::styled(*key, Style::new().fg(MAUVE)));
+            spans.push(muted(format!(" {what}")));
         }
-        spans.push(Span::styled(*key, Style::new().fg(MAUVE)));
-        spans.push(muted(format!(" {what}")));
-    }
+        Line::from(spans)
+    };
     // A notice such as "Copied" shows for about two seconds in place of the refresh time.
     let right = match &app.notice {
         Some((text, at)) if app.tick.wrapping_sub(*at) < 20 => {
@@ -421,13 +458,31 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 + " ",
         ),
     };
-    // The keys stop where the times start, so a narrow terminal cuts them off instead of overlapping.
     let [keys_area, right_area] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(right.width() as u16),
     ])
     .areas(area);
-    frame.render_widget(Line::from(spans), keys_area);
+    // Two columns stay free between the last hint and the status.
+    let room = (keys_area.width as usize).saturating_sub(2);
+    // Each hint adds a key, its words and separator spans: count hints, not spans.
+    let wide = hints(room, "  │  ");
+    let line = if (wide.spans.len() - 1) / 3 == keys.len() {
+        wide
+    } else {
+        // Trimmed: "? help" leads to everything that was left out, so it always ends the line.
+        let help = keys.iter().any(|(k, _)| *k == "?");
+        let mut line = hints(room.saturating_sub(if help { 8 } else { 0 }), "  ");
+        if help && !line.spans.iter().any(|s| s.content == "?") {
+            line.spans.extend([
+                muted("  "),
+                Span::styled("?", Style::new().fg(MAUVE)),
+                muted(" help"),
+            ]);
+        }
+        line
+    };
+    frame.render_widget(line, keys_area);
     frame.render_widget(Line::from(right), right_area);
 }
 
@@ -573,20 +628,46 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
         None => lines.push(Line::from("Loading history…").fg(OVERLAY)),
         Some(Err(why)) => lines.push(Line::from(why.clone()).fg(PEACH)),
         // The report's Markdown, lightly styled: the environment is in the title already.
-        Some(Ok(text)) => lines.extend(
-            text.lines()
-                .skip(2)
-                .filter(|l| !l.starts_with("| ---"))
-                .map(|l| match l.strip_prefix("### ") {
-                    Some(h) => Line::from(h.to_owned()).fg(MAUVE).bold(),
-                    None if l.starts_with('|') => Line::from(
-                        l.trim_matches(|c| c == '|' || c == ' ')
-                            .replace(" | ", "   "),
-                    )
-                    .fg(SUBTEXT),
-                    None => Line::from(l.to_owned()),
-                }),
-        ),
+        Some(Ok(text)) => {
+            // Table cells padded to their column's widest cell, so the columns line up.
+            let cells = |l: &str| -> Vec<String> {
+                l.trim_matches(|c| c == '|' || c == ' ')
+                    .split(" | ")
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let mut widths: Vec<usize> = Vec::new();
+            for row in text
+                .lines()
+                .filter(|l| l.starts_with("| ") && !l.starts_with("| ---"))
+            {
+                let row = cells(row);
+                widths.resize(widths.len().max(row.len()), 0);
+                for (w, cell) in widths.iter_mut().zip(&row) {
+                    *w = (*w).max(cell.chars().count());
+                }
+            }
+            lines.extend(
+                text.lines()
+                    .skip(2)
+                    .filter(|l| !l.starts_with("| ---"))
+                    .map(|l| match l.strip_prefix("### ") {
+                        Some(h) => Line::from(h.to_owned()).fg(MAUVE).bold(),
+                        None if l.starts_with('|') => Line::from(
+                            cells(l)
+                                .iter()
+                                .zip(&widths)
+                                .map(|(c, w)| format!("{c:<w$}"))
+                                .collect::<Vec<_>>()
+                                .join("   ")
+                                .trim_end()
+                                .to_owned(),
+                        )
+                        .fg(SUBTEXT),
+                        None => Line::from(l.to_owned()),
+                    }),
+            );
+        }
     }
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let max = (text.line_count(inner.width) as u16).saturating_sub(inner.height);
@@ -602,7 +683,9 @@ fn section(frame: &mut Frame, area: Rect, icon: &str, title: &str, note: &str) -
         Span::raw(" "),
     ];
     if !note.is_empty() {
-        heading.push(muted(format!("{note} ")));
+        // Two corners, the icon, the title and a closing space must still fit.
+        let room = (area.width as usize).saturating_sub(Line::from(heading.clone()).width() + 3);
+        heading.push(muted(format!("{} ", fit(note, room))));
     }
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -660,10 +743,12 @@ fn mini_bar(ratio: f64, cells: usize, color: Color) -> Vec<Span<'static>> {
 /// Label, bar and value on one line. The bar takes the room between them, so values line up
 /// on the right.
 fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) {
+    // The bar gives way first, then the value's spare padding; the label keeps its 10 columns.
+    let value_width = 14.min(area.width.saturating_sub(12));
     let [l, b, v] = Layout::horizontal([
         Constraint::Length(10),
         Constraint::Fill(1),
-        Constraint::Length(14),
+        Constraint::Length(value_width),
     ])
     .spacing(1)
     .areas(area);
@@ -682,6 +767,18 @@ fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: String) 
 }
 
 /// Label and free text on one line, aligned with the meters.
+/// The text, or as much as fits followed by an ellipsis.
+fn fit(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
+    if width > 0 {
+        cut.push('…');
+    }
+    cut
+}
+
 fn fact(frame: &mut Frame, area: Rect, label: &str, value: Vec<Span<'static>>) {
     let [l, v] = Layout::horizontal([Constraint::Length(10), Constraint::Fill(1)])
         .spacing(1)
@@ -690,39 +787,42 @@ fn fact(frame: &mut Frame, area: Rect, label: &str, value: Vec<Span<'static>>) {
         Line::from(Span::styled(label.to_owned(), Style::new().fg(SUBTEXT))),
         l,
     );
-    frame.render_widget(Line::from(value), v);
+    frame.render_widget(Line::from(fit_spans(value, v.width as usize)), v);
+}
+
+/// Spans cut to `width` columns, ending in an ellipsis when anything was left out.
+fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    if Line::from(spans.clone()).width() <= width {
+        return spans;
+    }
+    let mut left = width.saturating_sub(1);
+    let mut out = Vec::new();
+    for span in spans {
+        let n = span.width();
+        if n <= left {
+            left -= n;
+            out.push(span);
+            continue;
+        }
+        let cut: String = span.content.chars().take(left).collect();
+        out.push(Span::styled(cut, span.style));
+        break;
+    }
+    out.push(muted("…"));
+    out
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let inner = section(frame, area, "◉", "Status", "");
     let (score, reasons) = app.health();
     let m = mood(app, score);
-    let [art, pulse, line1, line2] = Layout::vertical([
+    let [art, line1, line2] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(2),
     ])
     .areas(inner);
     render_logo(frame, app, art, logo_colors(m));
-
-    // A heartbeat that scrolls; it flattens and stutters as health drops.
-    let beat: [u64; 12] = match m {
-        Mood::Checking => [1; 12],
-        Mood::Good => [1, 1, 1, 2, 9, 1, 4, 1, 1, 1, 1, 1],
-        Mood::Warn => [1, 1, 2, 6, 1, 3, 1, 1, 2, 1, 1, 1],
-        Mood::Bad => [1, 3, 1, 1, 5, 1, 1, 2, 1, 4, 1, 1],
-    };
-    let data: Vec<u64> = (0..pulse.width as u64)
-        .map(|x| beat[((x + app.tick) % 12) as usize])
-        .collect();
-    frame.render_widget(
-        Sparkline::default()
-            .data(&data)
-            .max(9)
-            .style(Style::new().fg(score_color(m))),
-        pulse,
-    );
 
     let (passed, total) = app.checks[app.env]
         .iter()
@@ -736,7 +836,11 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             muted("probes passed "),
             Span::styled(rate, Style::new().fg(TEXT)),
-            muted(" this session"),
+            muted(if line1.width >= 34 {
+                " this session"
+            } else {
+                ""
+            }),
         ]),
         line1,
     );
@@ -750,10 +854,9 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         String::new()
     };
     frame.render_widget(
-        Line::from(Span::styled(
-            format!("{why}{more}"),
-            Style::new().fg(score_color(m)),
-        )),
+        Paragraph::new(format!("{why}{more}"))
+            .wrap(Wrap { trim: true })
+            .fg(score_color(m)),
         line2,
     );
 }
@@ -1056,11 +1159,19 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
     }
     for (i, (check, &(label, _, _))) in checks.iter().zip(CHECKS).take(shown).enumerate() {
         let row = row_at(i);
+        // Names want 14 columns ("● Missing page"). A narrow row drops the cache tag first,
+        // then shortens names; status and time always keep their full width.
+        let tag_width = if row.width >= 14 + 5 + 8 + 5 + 4 {
+            5
+        } else {
+            0
+        };
+        let name_width = row.width.saturating_sub(5 + 8 + tag_width + 4).min(14);
         let [name, code, time, tag, spark] = Layout::horizontal([
-            Constraint::Length(16),
-            Constraint::Length(6),
-            Constraint::Length(8),
+            Constraint::Length(name_width),
             Constraint::Length(5),
+            Constraint::Length(8),
+            Constraint::Length(tag_width),
             Constraint::Fill(1),
         ])
         .spacing(1)
@@ -1086,7 +1197,10 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(
             Line::from(vec![
                 Span::styled(format!("{dot} "), Style::new().fg(color)),
-                Span::styled(label, Style::new().fg(TEXT)),
+                Span::styled(
+                    self::fit(label, (name_width as usize).saturating_sub(2)),
+                    Style::new().fg(TEXT),
+                ),
             ]),
             name,
         );
@@ -1347,17 +1461,17 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
     } else {
         0.0
     };
-    fact(
-        frame,
-        rows[0],
-        "Requests",
-        vec![
-            Span::styled(short(stats.requests), Style::new().fg(TEXT)),
-            muted(" in 24 h · "),
-            Span::styled(short(stats.requests_today), Style::new().fg(TEXT)),
-            muted(" today"),
-        ],
-    );
+    let mut requests = vec![
+        Span::styled(short(stats.requests), Style::new().fg(TEXT)),
+        muted(" in 24 h · "),
+        Span::styled(short(stats.requests_today), Style::new().fg(TEXT)),
+        muted(" today"),
+    ];
+    if Line::from(requests.clone()).width() > rows[0].width.saturating_sub(11) as usize {
+        requests.truncate(1);
+        requests.push(muted(" in 24 h"));
+    }
+    fact(frame, rows[0], "Requests", requests);
     // Bars fill at 5% errors and at 100 ms of CPU, so a rise shows before it is a problem.
     meter(
         frame,
@@ -1406,6 +1520,12 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         ],
         None => vec![muted("none found")],
     };
+    // The source goes first when the line is too long: the version matters more.
+    let room = rows[4].width.saturating_sub(11) as usize;
+    let mut deploy = deploy;
+    if deploy.len() > 2 && Line::from(deploy.clone()).width() > room {
+        deploy[1] = muted(" · ");
+    }
     fact(frame, rows[4], "Deployed", deploy);
     // A Cloudflare problem takes the note's line; the rest are listed under ?.
     let note = match app.cloud.as_ref().map(|c| c.problems.as_slice()) {
@@ -1417,12 +1537,26 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
             };
             Span::styled(format!("⚠ {first}{more}"), Style::new().fg(PEACH))
         }
-        _ => muted(format!(
-            "24 h · full at 5% errors, {CPU_SCALE_MS:.0} ms / {:.0} s CPU",
-            CPU_P99_SCALE_MS / 1000.0
-        )),
+        _ => {
+            let long = format!(
+                "24 h · full at 5% errors, {CPU_SCALE_MS:.0} ms / {:.0} s CPU",
+                CPU_P99_SCALE_MS / 1000.0
+            );
+            let brief = format!(
+                "full at 5% · {CPU_SCALE_MS:.0} ms · {:.0} s",
+                CPU_P99_SCALE_MS / 1000.0
+            );
+            muted(if long.chars().count() <= rows[5].width as usize {
+                long
+            } else {
+                brief
+            })
+        }
     };
-    frame.render_widget(Line::from(note), rows[5]);
+    frame.render_widget(
+        Line::from(fit_spans(vec![note], rows[5].width as usize)),
+        rows[5],
+    );
 }
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
@@ -1445,7 +1579,13 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
         } else {
             "forecast after 24h"
         };
-        format!("{stale}{} UTC · {hint}", end.format("%d %b %H:%M"))
+        // The date only matters once the numbers are not from today.
+        let when = if end.date_naive() == now.date_naive() {
+            "%H:%M"
+        } else {
+            "%d %b %H:%M"
+        };
+        format!("{stale}{} UTC · {hint}", end.format(when))
     };
     let inner = section(frame, area, "▤", "Paid plan", &note);
     let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
@@ -1499,11 +1639,16 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
     } else {
         fact(frame, rows[4], "D1 size", vec![muted("unavailable")]);
     }
+    let room = rows[5].width.saturating_sub(11) as usize;
     let this = match &cloud.envs[app.env].d1 {
-        Some(d1) => vec![
-            Span::styled(bytes(d1.size_bytes), Style::new().fg(TEXT)),
-            muted(format!(" in {}", ENVS[app.env].script)),
-        ],
+        Some(d1) => {
+            let mut value = vec![Span::styled(bytes(d1.size_bytes), Style::new().fg(TEXT))];
+            let script = format!(" in {}", ENVS[app.env].script);
+            if value[0].width() + script.chars().count() <= room {
+                value.push(muted(script));
+            }
+            value
+        }
         None => vec![muted("no database with this Worker's name")],
     };
     fact(frame, rows[5], "This env", this);
@@ -1686,10 +1831,14 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
                 muted(format!("{time}  ")),
             ];
             spans.extend(mini_bar(group.count as f64 / most, 5, RED));
+            // Marker, time, bar and count take 20 columns; the message gets the rest, then the trigger.
+            let room = (inner.width as usize).saturating_sub(20);
+            let message = fit(group.message, room);
+            let left = room.saturating_sub(message.chars().count() + 2);
             spans.extend([
                 Span::styled(format!("{:>5}  ", group.count), Style::new().fg(TEXT)),
-                Span::styled(format!("{}  ", group.message), Style::new().fg(TEXT)),
-                muted(group.latest.trigger.clone()),
+                Span::styled(format!("{message}  "), Style::new().fg(TEXT)),
+                muted(fit(&group.latest.trigger, left)),
             ]);
             let line = Line::from(spans);
             if index == selected {
@@ -1808,13 +1957,12 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         ""
     };
-    let mut block = panel(
-        &format!(
-            "{mode}Workers Logs · {} · {span} · {filter}",
-            app.env_name()
-        ),
-        "≡",
+    // Corners, icon and spaces take six columns; the rest of the title ends in … if it must.
+    let title = format!(
+        "{mode}Workers Logs · {} · {span} · {filter}",
+        app.env_name()
     );
+    let mut block = panel(&fit(&title, (area.width as usize).saturating_sub(6)), "≡");
     let events = app.visible_logs();
     let count = events.len();
     let error = match &app.history {
@@ -2340,7 +2488,7 @@ pub mod tests {
             assert!(!screen.contains("secret"), "literal shown in {screen}");
         }
         let narrow = render_at(&mut app, 90, 30);
-        assert!(narrow.contains("4 D1") && !narrow.contains("3 Performance"));
+        assert!(narrow.contains("4 D1") && narrow.contains("3 Perf"));
         for width in [102, 118] {
             let screen = render_at(&mut app, width, 30);
             assert!(

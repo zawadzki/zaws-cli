@@ -1064,6 +1064,75 @@ mod tests {
         ));
     }
 
+    /// Every tab of the demo at a half-screen size and two narrower ones: each part of the
+    /// header and footer fits whole, and values are never clipped.
+    #[test]
+    fn layout_fits_half_screen_and_narrow_terminals() {
+        let mut app = demo::app();
+        app.notice = None;
+        let (tx, rx) = mpsc::channel();
+        let (query_tx, queries) = mpsc::channel();
+        demo::spawn(tx, queries, mpsc::channel().1, vec![]);
+        for (w, h) in [(85, 44), (72, 40), (60, 30)] {
+            for key in ['1', '2', '3', '4', '5'] {
+                press(&mut app, KeyCode::Char(key));
+                if let Some(q) = app.performance.pending.take() {
+                    query_tx.send(Lookup::Performance(q)).unwrap();
+                    app.update(rx.recv().unwrap());
+                }
+                if let Some(q) = app.d1.pending.take() {
+                    query_tx.send(Lookup::D1(q)).unwrap();
+                    app.update(rx.recv().unwrap());
+                }
+                let screen = ui::tests::render_at(&mut app, w, h);
+                let lines: Vec<&str> = screen.lines().collect();
+                let (header, footer) = (lines[0], lines[lines.len() - 1]);
+                for n in ["1", "2", "3", "4", "5", "production", "● 95"] {
+                    assert!(header.contains(n), "{w}/{key}: {n} missing in {header:?}");
+                }
+                // The tab strip does not change width between tabs.
+                assert_eq!(header.find("DEMO"), {
+                    let first = ui::tests::render_at(&mut demo::app(), w, h);
+                    first.lines().next().unwrap().find("DEMO")
+                });
+                // Whole hints only, then a gap before the times.
+                assert!(
+                    footer.contains("  pages ") || footer.contains("  stats "),
+                    "{footer:?}"
+                );
+                if key == '1' {
+                    assert!(
+                        screen.contains("180 ms") && !screen.contains(" 80 ms"),
+                        "{screen}"
+                    );
+                    // The Status heartbeat row is gone: the logo sits right on the text.
+                    let at = lines
+                        .iter()
+                        .position(|l| l.contains("probes passed"))
+                        .unwrap();
+                    let above: String = lines[at - 1].chars().take(w as usize / 2).collect();
+                    assert!(!above.contains(['▁', '▃', '█']), "{screen}");
+                    assert!(footer.contains("? help"), "{footer:?}");
+                }
+            }
+        }
+        press(&mut app, KeyCode::Char('1'));
+        let screen = ui::tests::render_at(&mut app, 85, 44);
+        for text in [
+            "180 ms HIT",
+            "0cac24b9",
+            "→ month end",
+            "in zawdam-portfolio",
+            "no blog",
+            "Meta Pixel statis…",
+        ] {
+            assert!(screen.contains(text), "{text} missing at 85×44: {screen}");
+        }
+        press(&mut app, KeyCode::Char('5'));
+        let screen = ui::tests::render_at(&mut app, 85, 44);
+        assert!(screen.contains("20m        Home down"), "{screen}");
+    }
+
     #[test]
     fn palette_runs_the_selected_commands_keys() {
         let mut app = App::new();

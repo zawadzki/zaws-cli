@@ -121,6 +121,11 @@ Press `x` to preview a local export of every filtered row, then Enter to save it
 
 ## Dashboard layout
 
+The layout is tested at half a laptop screen (85 × 44) and down to 60 columns. Narrower terminals shorten text instead of letting it overlap:
+- The header shortens tab names (`3 Perf`), then shows only the open tab's name. All five numbers stay.
+- The footer shows only whole key hints and keeps `? help`.
+- Long values end in `…`. Status codes and times are never cut.
+
 Small terminals drop whole panels, in this order: the logo, Traffic, Errors, Paid plan. Pages keeps its rows first. If even those don't fit, the last row says `+N more`, in red when one of the hidden checks is failing. Help scrolls with `j`/`k`.
 
 Production and staging (`e` switches) are the `zawdam-portfolio` and `zawdam-portfolio-staging` Workers and D1 databases. They answer only on their custom domains, `zawdam.dev` and `staging.zawdam.dev`; workers.dev is off.

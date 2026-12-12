@@ -133,6 +133,8 @@ pub struct App {
     pub alerts: Vec<String>,
     /// The Overview panel shown full size, an index into `ui::ZOOM`.
     pub zoom: Option<usize>,
+    /// The `:` palette's query and selected match.
+    pub palette: Option<(String, usize)>,
     pub history_days: i64,
     pub history_text: Option<Result<String, String>>,
     pub history_scroll: u16,
@@ -201,6 +203,7 @@ impl App {
             notifier: Default::default(),
             alerts: Vec::new(),
             zoom: None,
+            palette: None,
             history_days: 7,
             history_text: None,
             history_scroll: 0,

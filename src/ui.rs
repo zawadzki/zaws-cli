@@ -57,6 +57,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Logs => draw_logs(frame, app, body),
     }
     draw_footer(frame, app, footer);
+    if let Some((input, selected)) = &app.palette {
+        draw_palette(frame, input, *selected, body);
+    }
     if app.help {
         draw_help(frame, app);
     }
@@ -301,6 +304,13 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         );
         return;
     }
+    if let Some((input, _)) = &app.palette {
+        frame.render_widget(
+            Line::from(format!(" :{input}▏  ↑↓ select · Enter run · Esc cancel")),
+            area,
+        );
+        return;
+    }
     let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
         Tab::Overview if app.deployment.is_some() => &[
@@ -506,6 +516,45 @@ fn draw_overview(frame: &mut Frame, app: &App, area: Rect) {
     if recent.height >= ERRORS {
         draw_recent(frame, app, recent);
     }
+}
+
+/// Matching commands above the footer, each with the keys it sends.
+fn draw_palette(frame: &mut Frame, input: &str, selected: usize, body: Rect) {
+    use crate::palette::{COMMANDS, find};
+    let hits = find(input);
+    let shown = hits.len().clamp(1, 10) as u16;
+    let area = Rect {
+        y: body.bottom().saturating_sub(shown + 2),
+        height: (shown + 2).min(body.height),
+        width: body.width.min(44),
+        ..body
+    };
+    let lines: Vec<Line> = if hits.is_empty() {
+        vec![Line::from("No matching command").fg(OVERLAY)]
+    } else {
+        hits.iter()
+            .enumerate()
+            .skip(selected.saturating_sub(9))
+            .take(10)
+            .map(|(n, &i)| {
+                let (name, keys) = COMMANDS[i];
+                let line = Line::from(vec![
+                    Span::raw(format!("{name:<32}")),
+                    Span::styled(
+                        keys.chars().map(String::from).collect::<Vec<_>>().join(" "),
+                        Style::new().fg(MAUVE),
+                    ),
+                ]);
+                if n == selected {
+                    line.bg(SURFACE)
+                } else {
+                    line
+                }
+            })
+            .collect()
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).block(panel("Commands", ":")), area);
 }
 
 fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1879,6 +1928,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         muted("  zaws-cli status [--json] / doctor: one-shot health / setup checks.").into(),
         key("o", "Open this tab's page in the Cloudflare dashboard"),
         key("z", "Overview: one panel full size, z steps on, Esc shows all"),
+        key(":", "Command palette: type to filter, Enter runs the selected command"),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),

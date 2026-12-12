@@ -16,6 +16,7 @@ mod export;
 mod health;
 mod history;
 mod logo;
+mod palette;
 mod performance;
 mod ui;
 mod usage;
@@ -462,6 +463,41 @@ fn handle_key(
             KeyCode::Char(c) => input.push(c),
             _ => {}
         }
+        return;
+    }
+    if let Some((input, selected)) = &mut app.palette {
+        let hits = palette::find(input);
+        match code {
+            KeyCode::Esc => app.palette = None,
+            KeyCode::Up => *selected = selected.saturating_sub(1),
+            KeyCode::Down => *selected = (*selected + 1).min(hits.len().saturating_sub(1)),
+            KeyCode::Backspace => {
+                input.pop();
+                *selected = 0;
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                *selected = 0;
+            }
+            KeyCode::Enter => {
+                let keys = hits.get(*selected).map_or("", |&i| palette::COMMANDS[i].1);
+                app.palette = None;
+                for key in keys.chars() {
+                    handle_key(
+                        app,
+                        KeyCode::Char(key),
+                        KeyModifiers::NONE,
+                        refresh,
+                        probe_every,
+                    );
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    if code == KeyCode::Char(':') {
+        app.palette = Some((String::new(), 0));
         return;
     }
     if code == KeyCode::Char('o') {
@@ -959,6 +995,34 @@ mod tests {
         assert!(app.deployment.is_none() && app.env == 1);
         press(&mut app, KeyCode::Char('D'));
         assert!(app.deployment.is_none());
+    }
+
+    #[test]
+    fn palette_runs_the_selected_commands_keys() {
+        let mut app = App::new();
+        let type_in = |app: &mut App, text: &str| {
+            press(app, KeyCode::Char(':'));
+            text.chars().for_each(|c| press(app, KeyCode::Char(c)));
+        };
+        type_in(&mut app, "sw env");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.palette.is_none() && app.env == 1);
+        type_in(&mut app, "d");
+        press(&mut app, KeyCode::Down);
+        let screen = ui::tests::render_at(&mut app, 80, 24);
+        assert!(
+            screen.contains("Commands") && screen.contains("Deployments") && screen.contains(":d")
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.palette.is_none() && !app.confirm_quit);
+        type_in(&mut app, "hist");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.tab == Tab::History);
+        // Typing q filters; it does not quit.
+        type_in(&mut app, "qx");
+        assert!(!app.quit);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.quit && app.palette.is_none());
     }
 
     #[test]

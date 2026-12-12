@@ -15,6 +15,8 @@ When a Cloudflare call fails, its panels keep the last numbers they had and the 
 
 On Overview, `z` shows one panel across the whole tab, which helps on short terminals that drop panels. Press `z` again to step through Pages, Traffic, Errors, Worker and Paid plan, and Escape to return to all panels.
 
+Press `:` for the command palette. Type letters of a command in order (`dpl` finds Deployments), pick with ↑/↓ and press Enter. Each command sends the same keys it lists, so it behaves exactly like pressing them.
+
 ## Ranking route performance
 
 Press `3` for Performance. The initial query covers the past hour for the selected environment. Use `t` for 15 minutes, one hour, 24 hours or since deployment. Press `e` to change environments and `r` to refresh. A failed refresh marks the previous results stale and keeps their original UTC window.

@@ -16,8 +16,8 @@ use ratatui::widgets::{
 use crate::app::{App, Tab};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
-    CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_D1_STORAGE_BYTES,
-    KEYCHAIN_SERVICE, LOG_LIMIT, PROBE_STEPS, SLOW_MS,
+    CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, INCLUDED_D1_STORAGE_BYTES, KEYCHAIN_SERVICE,
+    LOG_LIMIT, PROBE_STEPS,
 };
 use crate::health::Cache;
 use crate::logo::Part;
@@ -971,7 +971,7 @@ fn draw_comparison(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             let color = if !probe.ok() || probe.missed_again {
                 RED
-            } else if total > SLOW_MS {
+            } else if total > crate::config::thresholds().slow_ms {
                 YELLOW
             } else {
                 GREEN
@@ -1066,7 +1066,11 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             Some(probe) => match &probe.result {
                 Ok((status, ms)) if probe.ok() => (
                     "●",
-                    if *ms > SLOW_MS { YELLOW } else { GREEN },
+                    if *ms > crate::config::thresholds().slow_ms {
+                        YELLOW
+                    } else {
+                        GREEN
+                    },
                     status.to_string(),
                     Some(*ms),
                 ),
@@ -1141,7 +1145,7 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
                 .map(|&(ms, _)| ms)
                 .max()
                 .unwrap_or(1)
-                .max(SLOW_MS / 3);
+                .max(crate::config::thresholds().slow_ms / 3);
             // A cache miss is drawn in yellow, so its slow render stands out from the hits.
             let bars = history.iter().map(|&(ms, miss)| {
                 SparklineBar::from(ms).style(miss.then(|| Style::new().fg(YELLOW)))
@@ -1221,11 +1225,13 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
         .split(bars_area);
 
     let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max);
-    // Bars coloured by height, red where more than ERROR_SHARE of the hour failed, like a CPU meter.
+    // Bars coloured by height, red where more than the error share of the hour failed, like a CPU meter.
     for (&(requests, errors), slot) in stats.hourly.iter().zip(slots.iter()) {
         let share = requests / top;
         let color = match () {
-            _ if requests > 0.0 && errors / requests > ERROR_SHARE => RED,
+            _ if requests > 0.0 && errors / requests > crate::config::thresholds().error_share => {
+                RED
+            }
             _ if share > 0.75 => MAUVE,
             _ if share > 0.4 => LAVENDER,
             _ => BLUE,
@@ -1352,7 +1358,7 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         frame,
         rows[1],
         "Error rate",
-        rate / 0.05,
+        rate / (5.0 * crate::config::thresholds().error_share),
         format!("{:.2}%", rate * 100.0),
     );
     meter(

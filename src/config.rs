@@ -65,20 +65,83 @@ pub const PROBE_STEPS: [(u64, &str); 5] = [
 /// less than 24 hours, and the titles then say so.
 pub const LOG_LIMIT: usize = 500;
 
-/// Minimum requests on each side of a deployment before warning.
+/// Minimum requests on each side of a deployment before warning. The variable beats the file.
 pub fn deploy_min_requests() -> u64 {
     std::env::var("ZAWS_DEPLOY_MIN_REQUESTS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(100)
+        .unwrap_or(thresholds().deploy_min_requests)
 }
 
-/// A share of failed requests above this lowers health and reddens a Traffic hour.
-pub const ERROR_SHARE: f64 = 0.01;
+/// Tunable limits, from an optional TOML file. Missing keys keep these defaults.
+#[derive(serde::Deserialize, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Thresholds {
+    /// A probe slower than this many milliseconds counts as slow.
+    pub slow_ms: u64,
+    /// A share of failed requests above this lowers health and reddens a Traffic hour.
+    /// Five times it lowers health twice as much.
+    pub error_share: f64,
+    /// Monthly usage past this share of the included amount lowers health.
+    pub quota_share: f64,
+    pub deploy_min_requests: u64,
+}
 
-/// A probe slower than this counts as slow.
-pub const SLOW_MS: u64 = 1500;
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            slow_ms: 1500,
+            error_share: 0.01,
+            quota_share: 0.8,
+            deploy_min_requests: 100,
+        }
+    }
+}
+
+impl Thresholds {
+    fn parse(text: &str) -> Result<Self, String> {
+        let t: Thresholds = toml::from_str(text).map_err(|e| e.message().to_owned())?;
+        if t.slow_ms == 0 || t.deploy_min_requests == 0 {
+            return Err("slow_ms and deploy_min_requests must be above 0".into());
+        }
+        if !(t.error_share > 0.0 && t.error_share < 0.2) {
+            return Err("error_share must be above 0 and below 0.2".into());
+        }
+        if !(t.quota_share > 0.0 && t.quota_share <= 1.0) {
+            return Err("quota_share must be above 0 and at most 1".into());
+        }
+        Ok(t)
+    }
+}
+
+static THRESHOLDS: std::sync::OnceLock<Thresholds> = std::sync::OnceLock::new();
+
+pub fn config_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("ZAWS_CONFIG").map(Into::into).or_else(|| {
+        Some(
+            std::path::PathBuf::from(std::env::var_os("HOME")?)
+                .join(".config/zaws-cli/config.toml"),
+        )
+    })
+}
+
+/// Reads the file once at start. Ok(None) when there is none: the defaults apply.
+pub fn load_thresholds() -> Result<Option<std::path::PathBuf>, String> {
+    let Some(path) = config_path().filter(|p| p.exists()) else {
+        let _ = THRESHOLDS.set(Thresholds::default());
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let t = Thresholds::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let _ = THRESHOLDS.set(t);
+    Ok(Some(path))
+}
+
+/// Tests never read the user's file.
+pub fn thresholds() -> &'static Thresholds {
+    THRESHOLDS.get_or_init(Thresholds::default)
+}
 
 // Workers Paid: usage included each month, account-wide, before overage is billed.
 // Months here are calendar months in UTC, which may not match the billing cycle.
@@ -146,4 +209,25 @@ pub fn account_id() -> Option<String> {
     std::env::var("CLOUDFLARE_ACCOUNT_ID")
         .ok()
         .filter(|id| !id.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Thresholds;
+
+    #[test]
+    fn thresholds_keep_defaults_and_reject_bad_values() {
+        assert_eq!(Thresholds::parse("").unwrap(), Thresholds::default());
+        let t = Thresholds::parse("slow_ms = 800\nerror_share = 0.02").unwrap();
+        assert_eq!((t.slow_ms, t.error_share, t.quota_share), (800, 0.02, 0.8));
+        assert!(
+            Thresholds::parse("slow = 800")
+                .unwrap_err()
+                .contains("unknown field")
+        );
+        assert!(Thresholds::parse("slow_ms = \"fast\"").is_err());
+        assert!(Thresholds::parse("error_share = 0").is_err());
+        assert!(Thresholds::parse("quota_share = 1.5").is_err());
+        assert!(Thresholds::parse("deploy_min_requests = 0").is_err());
+    }
 }

@@ -174,8 +174,22 @@ In the dashboard, `o` opens the matching Cloudflare dashboard page in your brows
 | 1 | Degraded (70–89) | A check failed |
 | 2 | Trouble (below 70) | – |
 | 64 | Invalid arguments | Invalid arguments |
+| 78 | Invalid thresholds file | Invalid thresholds file |
 
 Without a token, `status` judges the probes only, as the dashboard does. A token that is set but fails counts as unavailable stats and lowers the score. `doctor` makes one small read for each token permission and probes staging's home page and each MCP endpoint that has a key. It shows where each secret comes from and its length, never its value, and the account ID's last four characters only.
+
+## Thresholds
+
+Every command reads an optional `~/.config/zaws-cli/config.toml`. Set `ZAWS_CONFIG` to use another file. Missing keys keep these defaults:
+
+```toml
+slow_ms = 1500              # a probe slower than this is slow
+error_share = 0.01          # errors above this share lower health; five times it lowers health more
+quota_share = 0.8           # monthly usage past this share of the included amount lowers health
+deploy_min_requests = 100   # requests needed on each side of a deployment before warning
+```
+
+`ZAWS_DEPLOY_MIN_REQUESTS` overrides `deploy_min_requests`. An unknown key, a wrong type or an out-of-range value stops every command with the reason and exit code 78.
 
 ## Cloudflare token
 

@@ -222,6 +222,11 @@ fn spawn_cloud(
 }
 
 fn main() -> Result<()> {
+    // A broken file stops every command: silently ignored limits would mislead.
+    if let Err(why) = config::load_thresholds() {
+        eprintln!("Invalid thresholds file, {why}");
+        std::process::exit(78);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {

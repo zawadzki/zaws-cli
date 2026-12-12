@@ -7,9 +7,7 @@ use ratatui::widgets::TableState;
 
 use crate::cf::Deploy;
 use crate::cf::{Cloud, EnvStats, LogEvent, LogPage, LogQuery, Month, RateLimit};
-use crate::config::{
-    CHECKS, ENVS, ERROR_SHARE, INCLUDED_D1_STORAGE_BYTES, PROBE_USER_AGENT, SLOW_MS,
-};
+use crate::config::{CHECKS, ENVS, INCLUDED_D1_STORAGE_BYTES, PROBE_USER_AGENT};
 use crate::deployment::{Report, Windows};
 use crate::health::{Cache, Probe};
 use crate::performance;
@@ -914,7 +912,8 @@ impl App {
                 } else if probe.missed_again {
                     score -= 11 / weight;
                     reasons.push(format!("{} {label} not cached", ENVS[env].name));
-                } else if matches!(probe.result, Ok((_, ms)) if ms > SLOW_MS) {
+                } else if matches!(probe.result, Ok((_, ms)) if ms > crate::config::thresholds().slow_ms)
+                {
                     score -= 4 / weight;
                     reasons.push(format!("{} {label} slow", ENVS[env].name));
                 }
@@ -942,10 +941,11 @@ impl App {
             } else {
                 0.0
             };
-            if rate > 0.05 {
+            let share = crate::config::thresholds().error_share;
+            if rate > 5.0 * share {
                 score -= 20;
                 reasons.push(format!("{:.1}% errors", rate * 100.0));
-            } else if rate > ERROR_SHARE {
+            } else if rate > share {
                 score -= 10;
                 reasons.push(format!("{:.1}% errors", rate * 100.0));
             }
@@ -957,7 +957,7 @@ impl App {
                 let Some(used) = value.map(|v| v / included) else {
                     continue;
                 };
-                if used > 0.8 {
+                if used > crate::config::thresholds().quota_share {
                     score -= 10;
                     reasons.push(format!(
                         "{what} at {:.0}% of the monthly included",

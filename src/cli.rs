@@ -348,6 +348,11 @@ pub fn doctor() -> i32 {
             Some(problem) => line(Some(false), &what, &format!("{detail}, {problem}")),
         }
     }
+    // main already refused an invalid file, so only presence is left to report.
+    match config::config_path().filter(|p| p.exists()) {
+        Some(path) => line(Some(true), "Thresholds", &path.display().to_string()),
+        None => line(None, "Thresholds", "no file: defaults (README, Thresholds)"),
+    }
     match history::path().and_then(|path| history::Store::open(&path).map(|_| path)) {
         Ok(path) => line(Some(true), "History", &path.display().to_string()),
         Err(err) => line(Some(false), "History", &format!("{err:#}")),

@@ -296,6 +296,15 @@ fn handle_key(
                 app.select_deployment(index + 1)
             }
             KeyCode::Char('k') | KeyCode::Up if index > 0 => app.select_deployment(index - 1),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                if let Some(view) = &mut app.deployment {
+                    view.scroll = if code == KeyCode::PageDown {
+                        view.scroll.saturating_add(5)
+                    } else {
+                        view.scroll.saturating_sub(5)
+                    };
+                }
+            }
             KeyCode::Char('r') => app.select_deployment(index),
             KeyCode::Enter => app.open_version_logs(),
             KeyCode::Char('e') => {

@@ -13,6 +13,22 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
 
+## Comparing deployments
+
+A ◆ on Traffic marks an hour with a deployment. Press `D` on Overview to compare the latest five deployed versions. Use `j`/`k` to select a version, `e` to switch environments, `r` to rerun the comparison and PgUp/PgDn to scroll. Enter opens logs filtered by the full [Worker version ID](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) for that rollout, up to the next deployment. Events without a version ID may be absent. Escape returns to the comparison and restores your previous log filters.
+
+Selecting a version queries Cloudflare for up to 60 complete minutes on each side. Both windows shrink equally to avoid adjacent deployments. The rollout minute and the current minute are excluded. Split rollouts, unchanged versions and missing baselines show insufficient data. The request counts, error rates and whole-window CPU percentiles come from Workers Analytics and can be sampled.
+
+Warnings require at least 100 requests in **each** window. Set `ZAWS_DEPLOY_MIN_REQUESTS` to a positive integer to change that minimum. A warning indicates a possible regression and leaves the health score unchanged.
+
+| Metric | Warning threshold |
+| --- | --- |
+| Error rate | Increase of at least 1 percentage point |
+| CPU p99 | Increase of at least 25% and 1 ms |
+| Cache hit rate | Drop of at least 10 percentage points, with the same minimum number of recorded cache responses on each side |
+
+Cache and exception details use up to 2,000 Workers Logs events across the comparison. The count in parentheses is the number of responses with a recognized OpenNext or Next.js cache header. A dash means no usable measurement. New exceptions are first-line messages observed only in the later sample. Truncated or unavailable logs disable these details while keeping the analytics results visible.
+
 ## Forecasting account usage
 
 Press `u` on Overview to see the account forecast. Escape returns to Overview. The Paid plan meters show usage so far against each allowance. Where space permits, `→` shows the projected total and `+` shows units above the allowance. Only measured usage affects health.
@@ -119,5 +135,5 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 
 ```sh
 cargo test                      # renders both tabs with sample data at several sizes, checks the health score and keys
-cargo test -- --ignored         # probes production and staging with configured credentials
+cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment queries
 ```

@@ -604,7 +604,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_deployments(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_deployments(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(view) = &app.deployment else { return };
     let stale = !app
         .cloud
@@ -676,7 +676,15 @@ fn draw_deployments(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let panel = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = panel
+        .line_count(inner.width)
+        .saturating_sub(inner.height as usize);
+    let offset = view.scroll.min(max as u16);
+    frame.render_widget(panel.scroll((offset, 0)), inner);
+    if let Some(view) = app.deployment.as_mut() {
+        view.scroll = offset;
+    }
 }
 
 fn append_deployment_metrics(
@@ -1761,6 +1769,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
+        muted("  PgUp/PgDn scroll results. Cache counts use recorded headers.").into(),
         muted(format!("  Warnings require {} requests per side (ZAWS_DEPLOY_MIN_REQUESTS).",app.deploy_min)).into(),
         key("u", "Overview: account usage and UTC month-end forecast"),
         muted("  After 24 h, → estimates month-end usage at the observed rate.").into(),
@@ -2144,6 +2153,9 @@ mod tests {
             }
             assert!(!screen.contains("older-5"));
         }
+        app.deployment.as_mut().unwrap().scroll = u16::MAX;
+        assert!(render_at(&mut app, 42, 10).contains("new failure"));
+        assert!(app.deployment.as_ref().unwrap().scroll > 0);
         app.update(failed_refresh());
         let stale = render(&mut app);
         assert!(

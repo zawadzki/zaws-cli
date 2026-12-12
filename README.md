@@ -9,15 +9,25 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 - **Traffic**: requests per hour for the last 24 hours (an hour turns red when more than 1% of its requests failed), error rate, CPU time p50/p99 (bars fill at 100 ms and 2 s; the Paid limit is 30 s), and the latest deployment. A cache line shows when a publish last cleared the page cache, the newest published change and the deploy, read from D1. A published change newer than both (by over a minute) means the publish hook didn't clear the cache: the line turns red and health drops ("production cache stale since 14:05"). Publishing anything again or redeploying clears it.
 - **Paid plan**: this month's account-wide requests, CPU time, D1 rows read and written, and D1 storage against the Workers Paid included amounts (calendar month, UTC). Past them Cloudflare bills overage; nothing stops.
 - **Logs**: the newest 500 Workers Logs events of the last 24 hours, with the event below. At 500 events the title shows the oldest loaded time and warns that results may be truncated. `f` shows errors only, `p` shows or hides the app's own page probes (hidden by default; the request and anything it logged), `y` copies the selected event's full JSON (via `pbcopy`), and `enter` shows it alone without borders, for selecting with the mouse: `j`/`k` scroll, space and `PgUp`/`PgDn` page, `g`/`G` jump to the start or end. The selection stays on the same event when the list refreshes.
-  On Overview, use `j`/`k` or the arrow keys to select an error group and Enter to open it. Groups use the first line of each error and include probe errors, so the count matches Overview. Escape returns to Overview and restores your previous Logs selection and filters.
-  Press `/` in Logs and type a message, URL, exception text or request ID. Enter filters the loaded events case-insensitively alongside `f` and `p`. Use `n` and `N` to cycle through matches. Escape cancels typing or clears an applied search.
-  Press `l` in the live list to follow the newest match on each 30-second refresh. Moving the selection stops following. Space pauses or resumes the displayed list while background collection continues. Leaving Logs or changing environments ends pause and follow.
-  Press `t` in the regular list to send the current search to Cloudflare. Pick `1` for 15 minutes, `2` for one hour, `3` for 24 hours, or `d` for the period since deployment. The `d` shortcut also works directly. An empty search requests all events in that range. Cloudflare searches across fields. Each snapshot reads up to four pages of 500 events, subject to retention and sampling. Only matching events are available for inspection, so clear the search before querying for full request context. Use `r` to reload the same window and Escape to return to local logs. A failed reload keeps the previous results marked stale and shows any rate-limit delay.
-  Press `x` to preview a local export of every filtered row, then Enter to save it in the current directory. Any other key cancels. The new `zaws-*.jsonl` file contains environment, UTC time, recognized level, error flag, HTTP method and status where available. Request IDs and first-line messages become group numbers unique to that file. URLs, headers, bodies, stack traces and other raw fields are omitted. On Unix only the owner can read or write the new file.
-  With a request ID, `i` shows every loaded event for that ID in the current environment, oldest first, including info lines and stack frames. This uses the existing sample and may show only part of a request. Press `c` to copy the ID with `pbcopy`, Enter for raw JSON, or Escape to return to the filtered list.
 - A health score from 0 to 100, shown by the site's 3D logo (`assets/z.glb` inside `assets/border.glb`, copied from the portfolio) turning in ASCII in the status colours: grey while checking, mauve and blue when all clear, yellow and peach when degraded, red when in trouble. The colours are in `logo_colors` in `src/ui.rs`.
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
+
+## Investigating logs
+
+On Overview, use `j`/`k` or the arrow keys to select an error group and Enter to open it. Groups use the first line of each error and include probe errors, so the count matches Overview. Escape returns to Overview and restores your previous Logs selection and filters.
+
+Press `/` in Logs and type a message, URL, exception text or request ID. Enter filters the loaded events case-insensitively alongside `f` and `p`. Use `n` and `N` to cycle through matches. Escape cancels typing or clears an applied search.
+
+With a request ID, `i` shows every loaded event for that ID in the current environment, oldest first, including info lines and stack frames. This uses the existing sample and may show only part of a request. Press `c` to copy the ID with `pbcopy`, Enter for raw JSON, or Escape to return to the filtered list.
+
+Press `l` in the live list to follow the newest match on each 30-second refresh. Moving the selection stops following. Space pauses or resumes the displayed list while background collection continues. Leaving Logs or changing environments ends pause and follow.
+
+Press `t` in the regular list to send the current search to Cloudflare. Pick `1` for 15 minutes, `2` for one hour, `3` for 24 hours, or `d` for the period since deployment. The `d` shortcut also works directly. An empty search requests all events in that range. Cloudflare searches across fields. Each snapshot reads up to four pages of 500 events, subject to retention and sampling. Only matching events are available for inspection, so clear the search before querying for full request context. Use `r` to reload the same window and Escape to return to local logs. A failed reload keeps the previous results marked stale and shows any rate-limit delay.
+
+Press `x` to preview a local export of every filtered row, then Enter to save it in the current directory. Any other key cancels. The new `zaws-*.jsonl` file contains environment, UTC time, recognized level, error flag, HTTP method and status where available. Request IDs and first-line messages become group numbers unique to that file. URLs, headers, bodies, stack traces and other raw fields are omitted. On Unix only the owner can read or write the new file.
+
+## Dashboard layout
 
 Small terminals drop whole panels, in this order: the logo, Traffic, Errors, Paid plan. Pages keeps its rows first. If even those don't fit, the last row says `+N more`, in red when one of the hidden checks is failing. Help scrolls with `j`/`k`.
 
@@ -63,7 +73,7 @@ Under My Profile, open API Tokens, choose Create Token, then Custom token. Give 
 | Account · Account Analytics · Read | traffic, CPU, D1 usage |
 | Account · Workers Scripts · Read | deployments |
 | Account · D1 · Read | database size and tables |
-| Account · Workers Observability · Edit | logs. Cloudflare requires Edit even to read them. |
+| Account · Workers Observability · Read | [Workers Logs queries](https://developers.cloudflare.com/api/observability/telemetry/methods/query/) |
 
 Store the token in the macOS Keychain so the app can find it:
 

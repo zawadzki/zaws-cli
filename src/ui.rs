@@ -1338,15 +1338,15 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             Style::new().fg(MAUVE).bold(),
         )),
         Line::from(muted(
-            "  A read-only API token with: Account Analytics Read, Workers Scripts",
+            "  Use a token with Account Analytics Read, Workers Scripts Read,",
         )),
         Line::from(muted(
-            "  Read, D1 Read, and Workers Observability Write (Cloudflare requires",
+            "  D1 Read and Workers Observability Read.",
         )),
         Line::from(muted(
-            "  Write for log queries). Give it as CLOUDFLARE_API_TOKEN, or keep it",
+            "  Set CLOUDFLARE_API_TOKEN or store the token in the Keychain.",
         )),
-        Line::from(muted("  in the Keychain:")),
+        Line::from(""),
         Line::from(Span::styled(
             format!("  security add-generic-password -s {KEYCHAIN_SERVICE} -a cloudflare -w"),
             Style::new().fg(TEXT),

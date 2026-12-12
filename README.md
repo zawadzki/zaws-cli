@@ -31,6 +31,14 @@ CPU totals and CPU and wall-time percentiles are in milliseconds. [Workers Logs]
 
 The table covers up to 2,000 triggers ranked by volume. For merged routes, the dashboard uses complete server-side timing distributions or requests percentiles for the combined paths. Each refresh allows one distribution batch and up to 12 combined queries, each covering up to 64 triggers. Incomplete groups show dashes and the panel flags partial results.
 
+## Diagnosing D1 queries
+
+Press `4` for D1. The initial query covers the past 24 hours of the selected environment's database. Use `t` for 15 minutes, one hour, 24 hours or since deployment (`d` also works directly). `e` changes environments and `r` refreshes. `s`, `S` and `j`/`k` sort and select as on Performance. A failed refresh marks the previous results stale.
+
+Each row is a query pattern from [D1 query insights](https://developers.cloudflare.com/d1/observability/metrics-analytics/), labelled with its verb and outer table. String, blob and number literals are replaced with `?` before display, and statements that differ only in literals share a row. Merged rows show dashes for p50 and p95, which cannot be combined. Errors are the share of calls that failed. Counts can be estimated from samples, which the panel notes.
+
+`!` marks a likely full scan: at least 100 rows read per call and ten times more rows read than returned. Check those statements for a missing index. Per-table sizes are not shown: D1 has no `dbstat`, and counting rows would bill a full read of every table.
+
 ## Comparing deployments
 
 A ◆ on Traffic marks an hour with a deployment. Press `D` on Overview to compare the latest five deployed versions. Use `j`/`k` to select a version, `e` to switch environments, `r` to rerun the comparison and PgUp/PgDn to scroll. Enter opens logs filtered by the full [Worker version ID](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) for that rollout, up to the next deployment. Events without a version ID may be absent. Escape returns to the comparison and restores your previous log filters.
@@ -136,7 +144,7 @@ Under My Profile, open API Tokens, choose Create Token, then Custom token. Give 
 
 | Permission | For |
 | --- | --- |
-| Account · Account Analytics · Read | traffic, CPU, D1 usage |
+| Account · Account Analytics · Read | traffic, CPU, D1 usage and query insights |
 | Account · Workers Scripts · Read | deployments |
 | Account · D1 · Read | database size and tables |
 | Account · Workers Observability · Read | [Workers Logs queries](https://developers.cloudflare.com/api/observability/telemetry/methods/query/) |
@@ -152,6 +160,6 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 ## Test
 
 ```sh
-cargo test                      # renders all three tabs with sample data at several sizes, checks the health score and keys
-cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment and performance queries
+cargo test                      # renders all four tabs with sample data at several sizes, checks the health score and keys
+cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment, performance and D1 queries
 ```

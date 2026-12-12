@@ -468,6 +468,29 @@ impl Client {
         crate::performance::load(&base, |body| self.log_page(body))
     }
 
+    pub fn d1_queries(
+        &self,
+        env: usize,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<crate::d1::Report> {
+        let list = self.get(&format!(
+            "/accounts/{}/d1/database?per_page=100",
+            self.account
+        ))?;
+        let db = list
+            .as_array()
+            .and_then(|all| all.iter().find(|db| db["name"] == ENVS[env].script))
+            .and_then(|db| db["uuid"].as_str())
+            .context("D1 database not found")?;
+        let data = self.graphql(
+            crate::d1::GRAPHQL,
+            json!({"account":self.account,"db":db,"from":from.to_rfc3339(),"to":to.to_rfc3339(),
+                "limit":crate::d1::LIMIT}),
+        )?;
+        crate::d1::parse(&data)
+    }
+
     pub fn compare(&self, env: usize, windows: Windows) -> Result<Report> {
         let script = ENVS[env].script;
         let query = r#"
@@ -720,6 +743,31 @@ mod tests {
                 "{key} present: {}",
                 data.routes.iter().any(|r| r.values[i].is_some())
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn live_d1_queries() -> Result<()> {
+        let c = Client::new(
+            crate::config::token().context("missing Cloudflare token")?,
+            crate::config::account_id(),
+        )?;
+        let now = Utc::now();
+        for (env, info) in ENVS.iter().enumerate() {
+            let data = c.d1_queries(env, now - Span::hours(24), now)?;
+            println!(
+                "{}: {} patterns, partial: {:?}",
+                info.name,
+                data.patterns.len(),
+                data.partial
+            );
+            for p in data.patterns.iter().take(8) {
+                println!("  {:<32} {:?} scan={}", p.label, p.values, p.scan());
+            }
+            // Our own cache check holds a LIKE literal; it must not survive.
+            assert!(data.patterns.iter().all(|p| !p.sql.contains('\'')));
         }
         Ok(())
     }

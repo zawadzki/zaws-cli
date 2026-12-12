@@ -1,5 +1,6 @@
 //! Drawing. Catppuccin Mocha colours on the terminal's own background.
 
+mod queries;
 mod routes;
 
 use chrono::{DateTime, Utc};
@@ -51,6 +52,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Overview if app.comparison.is_some() => draw_comparison(frame, app, body),
         Tab::Overview => draw_overview(frame, app, body),
         Tab::Performance => routes::draw(frame, app, body),
+        Tab::D1 => queries::draw(frame, app, body),
         Tab::Logs => draw_logs(frame, app, body),
     }
     draw_footer(frame, app, footer);
@@ -233,10 +235,17 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     if area.width < 106 {
         spans.drain(0..2);
     }
-    if area.width < 82 && app.tab == Tab::Performance {
+    // Narrow screens keep only the open tab once it is one of the later two.
+    let narrow = area.width < 90 && matches!(app.tab, Tab::Performance | Tab::D1);
+    if narrow {
         spans.clear();
     }
-    spans.extend(tab("Performance", "3", app.tab == Tab::Performance));
+    if !narrow || app.tab == Tab::Performance {
+        spans.extend(tab("Performance", "3", app.tab == Tab::Performance));
+    }
+    if !narrow || app.tab == Tab::D1 {
+        spans.extend(tab("D1", "4", app.tab == Tab::D1));
+    }
 
     let busy = if app.busy > 0 {
         SPINNER[(app.tick as usize) % SPINNER.len()]
@@ -324,6 +333,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("s", "sort"),
             ("S", "reverse"),
             ("w", "slow"),
+            ("t", "range"),
+            ("r", "refresh"),
+        ],
+        Tab::D1 => &[
+            ("s", "sort"),
+            ("S", "reverse"),
             ("t", "range"),
             ("r", "refresh"),
         ],
@@ -1788,11 +1803,14 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
     }
     lines.extend([
         key("j/k, Enter", "Overview: select an error group and open its logs"),
-        key("1 / 2 / 3", "Overview / Logs / Performance (Tab cycles)"),
+        key("1 / 2 / 3 / 4", "Overview / Logs / Performance / D1 (Tab cycles)"),
         key("s / S","Performance: cycle sort column / reverse order"),
         key("w", "Routes / slowest requests · Enter inspects a slow request"),
         key("t / r","Performance: choose a window / refresh the window"),
         muted("  Times are ms. Dashes mean unavailable. Logs may be sampled.").into(),
+        key("s / S / t", "D1: sort / reverse / window; one row per query pattern"),
+        muted("  Literals show as ?. ! marks 100+ rows read per call and 10× more").into(),
+        muted("  read than returned: a likely full scan. Table sizes are unavailable.").into(),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2194,6 +2212,50 @@ mod tests {
         app.update(Msg::NoCloud("No token".into()));
         app.select_deployment(0);
         assert!(app.deployment.is_none() && render(&mut app).contains("No token"));
+    }
+
+    #[test]
+    fn d1_renders_patterns_scans_and_stale_results_at_both_widths() {
+        let mut app = App::new();
+        app.open_d1();
+        let q = app.d1.pending.take().unwrap();
+        let data = serde_json::json!({
+            "all":[{"count":10,"sum":{"queryDurationMs":12,"rowsRead":5000,"rowsWritten":0,"rowsReturned":20},
+                "quantiles":{"queryDurationMsP50":1.0,"queryDurationMsP95":2.5},"avg":{"sampleInterval":4},
+                "dimensions":{"query":"select \"id\" from \"projects\" where \"slug\" = 'secret-slug'"}}],
+            "failed":[]});
+        app.update(Msg::D1(q, Ok(crate::d1::parse(&data).unwrap())));
+        app.run_history('3');
+        let retry = app.d1.pending.take().unwrap();
+        app.update(Msg::D1(retry, Err("offline".into())));
+        for (width, height) in [(52, 16), (135, 40)] {
+            let screen = render_at(&mut app, width, height);
+            for expected in [
+                "D1 queries",
+                "Stale",
+                "offline",
+                "! SELECT projects",
+                "4 D1",
+                "missing index",
+            ] {
+                assert!(screen.contains(expected), "{expected} missing in {screen}");
+            }
+            assert!(!screen.contains("secret"), "literal shown in {screen}");
+        }
+        for width in [90, 106] {
+            let screen = render_at(&mut app, width, 30);
+            assert!(
+                screen.contains("3 Performance") && screen.contains("4 D1"),
+                "{screen}"
+            );
+            if width > 100 {
+                assert!(
+                    screen.contains("Read/call")
+                        && screen.contains("500")
+                        && screen.contains("p95 ms")
+                );
+            }
+        }
     }
 
     #[test]

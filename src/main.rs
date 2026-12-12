@@ -9,6 +9,7 @@ mod app;
 mod cf;
 mod config;
 mod content;
+mod d1;
 mod deployment;
 mod export;
 mod health;
@@ -92,6 +93,7 @@ fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<Ato
 enum Lookup {
     History(cf::LogQuery),
     Performance(performance::Query),
+    D1(performance::Query),
 }
 
 struct CompareQuery {
@@ -155,6 +157,12 @@ fn spawn_cloud(
                             .performance(query.env, query.from, query.to)
                             .map_err(|e| e.to_string());
                         Msg::Performance(query, result)
+                    }
+                    Lookup::D1(query) => {
+                        let result = history_client
+                            .d1_queries(query.env, query.from, query.to)
+                            .map_err(|e| format!("{e:#}"));
+                        Msg::D1(query, result)
                     }
                 };
                 if history_tx.send(message).is_err() {
@@ -237,6 +245,11 @@ fn main() -> Result<()> {
             {
                 app.performance
                     .finish(query, Err("Cloudflare unavailable".into()));
+            }
+            if let Some(query) = app.d1.pending.take()
+                && query_tx.send(Lookup::D1(query)).is_err()
+            {
+                app.d1.finish(query, Err("Cloudflare unavailable".into()));
             }
             if let Some(query) = app.pending.take()
                 && query_tx.send(Lookup::History(query)).is_err()
@@ -423,8 +436,9 @@ fn handle_key(
     if app.tab == Tab::Performance && !matches!(code, KeyCode::Char('q' | '?')) {
         let view = &mut app.performance;
         match code {
-            KeyCode::Char('1') | KeyCode::Tab | KeyCode::Esc => app.tab = Tab::Overview,
+            KeyCode::Char('1') | KeyCode::Esc => app.tab = Tab::Overview,
             KeyCode::Char('2') | KeyCode::BackTab => app.tab = Tab::Logs,
+            KeyCode::Char('4') | KeyCode::Tab => app.open_d1(),
             KeyCode::Char('t') => app.time_picker = true,
             KeyCode::Char('d') => app.run_history('d'),
             KeyCode::Char('r' | 'e') => {
@@ -448,6 +462,43 @@ fn handle_key(
             }
             KeyCode::Char('w') => view.slow = !view.slow,
             KeyCode::Enter | KeyCode::Char('i') if view.slow => app.open_slow_request(),
+            KeyCode::Char('j') | KeyCode::Down => view.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => view.move_by(-1),
+            KeyCode::PageUp => view.move_by(-10),
+            KeyCode::PageDown => view.move_by(10),
+            KeyCode::Char('g') | KeyCode::Home => view.move_by(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => view.move_by(isize::MAX),
+            _ => {}
+        }
+        return;
+    }
+    if app.tab == Tab::D1 && !matches!(code, KeyCode::Char('q' | '?')) {
+        let view = &mut app.d1;
+        match code {
+            KeyCode::Char('1') | KeyCode::Tab | KeyCode::Esc => app.tab = Tab::Overview,
+            KeyCode::Char('2') => app.tab = Tab::Logs,
+            KeyCode::Char('3') | KeyCode::BackTab => app.open_performance(),
+            KeyCode::Char('t') => app.time_picker = true,
+            KeyCode::Char('d') => app.run_history('d'),
+            KeyCode::Char('r' | 'e') => {
+                let range = view
+                    .loading
+                    .or_else(|| view.snapshot.as_ref().map(|(q, _)| *q))
+                    .map_or('3', |q| q.range);
+                if code == KeyCode::Char('e') {
+                    app.switch_environment();
+                }
+                app.run_history(range);
+            }
+            KeyCode::Char('s') | KeyCode::Right | KeyCode::Left => {
+                let count = d1::LABELS.len();
+                view.sort = (view.sort + if code == KeyCode::Left { count - 1 } else { 1 }) % count;
+                view.sort_patterns();
+            }
+            KeyCode::Char('S') => {
+                view.ascending = !view.ascending;
+                view.sort_patterns();
+            }
             KeyCode::Char('j') | KeyCode::Down => view.move_by(1),
             KeyCode::Char('k') | KeyCode::Up => view.move_by(-1),
             KeyCode::PageUp => view.move_by(-10),
@@ -526,9 +577,11 @@ fn handle_key(
             app.help_scroll = 0;
         }
         KeyCode::Char('3') => app.open_performance(),
+        KeyCode::Char('4') => app.open_d1(),
         KeyCode::Tab if app.tab == Tab::Overview => app.tab = Tab::Logs,
         KeyCode::BackTab if app.tab == Tab::Logs => app.leave_logs(),
-        KeyCode::Tab | KeyCode::BackTab => app.open_performance(),
+        KeyCode::BackTab => app.open_d1(),
+        KeyCode::Tab => app.open_performance(),
         KeyCode::Char('1') => app.leave_logs(),
         KeyCode::Char('2') => app.tab = Tab::Logs,
         KeyCode::Char('e') => app.switch_environment(),
@@ -886,7 +939,22 @@ mod tests {
         press(&mut app, KeyCode::Tab);
         assert!(app.tab == Tab::Performance);
         press(&mut app, KeyCode::Tab);
+        assert!(app.tab == Tab::D1);
+        let day = app.d1.pending.take().unwrap();
+        assert_eq!((day.env, (day.to - day.from).num_hours()), (1, 24));
+        press(&mut app, KeyCode::Char('e'));
+        let prod = app.d1.pending.take().unwrap();
+        assert_eq!((prod.env, prod.range), (0, '3'));
+        app.update(Msg::D1(day, Err("old env".into())));
+        assert!(app.d1.error.is_none() && app.d1.loading.is_some());
+        app.update(Msg::D1(prod, Ok(Default::default())));
+        assert!(app.d1.loading.is_none() && app.d1.snapshot.is_some());
+        press(&mut app, KeyCode::Tab);
         assert!(app.tab == Tab::Overview);
+        press(&mut app, KeyCode::BackTab);
+        assert!(app.tab == Tab::D1);
+        press(&mut app, KeyCode::BackTab);
+        assert!(app.tab == Tab::Performance);
     }
 
     #[test]

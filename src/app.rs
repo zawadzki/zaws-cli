@@ -22,6 +22,7 @@ pub enum Msg {
     Cloud(Box<Cloud>),
     Comparison(u64, Result<Box<Report>, String>),
     Performance(performance::Query, Result<performance::Report, String>),
+    D1(performance::Query, Result<crate::d1::Report, String>),
     History(LogQuery, anyhow::Result<LogPage>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
@@ -35,6 +36,7 @@ pub enum Tab {
     Overview,
     Logs,
     Performance,
+    D1,
 }
 
 #[derive(Default)]
@@ -109,6 +111,7 @@ pub struct App {
     pub follow: bool,
     pub paused: Option<Vec<LogEvent>>,
     pub performance: performance::View,
+    pub d1: crate::d1::View,
     pub time_picker: bool,
     pub history: Option<HistoryView>,
     pub pending: Option<LogQuery>,
@@ -168,6 +171,7 @@ impl App {
             follow: false,
             paused: None,
             performance: Default::default(),
+            d1: Default::default(),
             time_picker: false,
             history: None,
             pending: None,
@@ -279,6 +283,11 @@ impl App {
                     self.performance.finish(query, result);
                 }
             }
+            Msg::D1(query, result) => {
+                if query.env == self.env {
+                    self.d1.finish(query, result);
+                }
+            }
             Msg::History(query, result) => {
                 if query.env != self.env
                     || self
@@ -379,6 +388,7 @@ impl App {
         self.tab = tab;
         self.env = (self.env + 1) % ENVS.len();
         self.performance = Default::default();
+        self.d1 = Default::default();
         self.selected_group = None;
         self.sync_group_selection();
         self.log_table.select(Some(0));
@@ -465,6 +475,13 @@ impl App {
         self.run_history('2');
     }
 
+    pub fn open_d1(&mut self) {
+        self.leave_logs();
+        self.deployment = None;
+        self.tab = Tab::D1;
+        self.run_history('3');
+    }
+
     pub fn open_slow_request(&mut self) {
         let view = &self.performance;
         let Some((query, report)) = &view.snapshot else {
@@ -507,15 +524,20 @@ impl App {
             }
             _ => return,
         };
-        if self.tab == Tab::Performance {
+        if matches!(self.tab, Tab::Performance | Tab::D1) {
             self.generation += 1;
-            self.performance.start(performance::Query {
+            let query = performance::Query {
                 env: self.env,
                 generation: self.generation,
                 range,
                 from,
                 to,
-            });
+            };
+            if self.tab == Tab::D1 {
+                self.d1.start(query);
+            } else {
+                self.performance.start(query);
+            }
         } else {
             self.start_history(from, to, None, None);
         }

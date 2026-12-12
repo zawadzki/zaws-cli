@@ -55,11 +55,46 @@ const CACHE_SQL: &str = "SELECT
 /// Month-to-date usage of the whole account, which is what the Paid plan's included amounts count.
 #[derive(Clone, Default)]
 pub struct Month {
-    pub requests: f64,
-    pub cpu_ms: f64,
-    pub d1_rows_read: f64,
-    pub d1_rows_written: f64,
-    pub d1_storage_bytes: f64,
+    /// End of the query window, independent of the last traffic refresh.
+    pub observed_at: Option<DateTime<Utc>>,
+    pub requests: Option<f64>,
+    pub cpu_ms: Option<f64>,
+    pub d1_rows_read: Option<f64>,
+    pub d1_rows_written: Option<f64>,
+    pub d1_storage_bytes: Option<f64>,
+}
+
+impl Month {
+    fn from_analytics(data: &Value, end: DateTime<Utc>, storage: Option<f64>) -> Result<Self> {
+        // Missing aggregates and partial sums must not become real zeroes.
+        let total = |set: &str, field: &str| -> Option<f64> {
+            let rows = data[set].as_array().filter(|rows| !rows.is_empty())?;
+            rows.iter()
+                .map(|row| row["sum"][field].as_f64().filter(|n| *n >= 0.0))
+                .sum()
+        };
+        let month = Self {
+            observed_at: Some(end),
+            requests: total("workers", "requests"),
+            cpu_ms: total("workers", "cpuTimeUs").map(|us| us / 1000.0),
+            d1_rows_read: total("d1", "rowsRead"),
+            d1_rows_written: total("d1", "rowsWritten"),
+            d1_storage_bytes: storage,
+        };
+        if month.requests.is_none()
+            && month.cpu_ms.is_none()
+            && month.d1_rows_read.is_none()
+            && month.d1_rows_written.is_none()
+        {
+            bail!("monthly usage unavailable");
+        }
+        Ok(month)
+    }
+
+    pub fn current_at(&self, now: DateTime<Utc>) -> bool {
+        self.observed_at
+            .is_some_and(|end| end <= now && end.year() == now.year() && end.month() == now.month())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -100,6 +135,7 @@ pub struct Cloud {
     pub traffic_ok: bool,
     pub deploys_ok: bool,
     pub d1_ok: bool,
+    /// Whether this refresh supplied the monthly totals. A prior snapshot can still be present.
     pub month_ok: bool,
 }
 
@@ -310,8 +346,8 @@ impl Client {
             "/accounts/{}/d1/database?per_page=100",
             self.account
         ))?;
-        let all = list.as_array().cloned().unwrap_or_default();
-        cloud.month.d1_storage_bytes = all.iter().filter_map(|db| db["file_size"].as_f64()).sum();
+        let all = list.as_array().context("missing D1 database list")?;
+        cloud.month.d1_storage_bytes = all.iter().map(|db| db["file_size"].as_f64()).sum();
         for (i, env) in ENVS.iter().enumerate() {
             if let Some(db) = all.iter().find(|db| db["name"] == env.script) {
                 let uuid = db["uuid"].as_str().unwrap_or_default();
@@ -360,18 +396,7 @@ impl Client {
                 "today": now.date_naive().to_string(),
             }),
         )?;
-        let total = |set: &str, field: &str| -> f64 {
-            data[set]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["sum"][field].as_f64())
-                .sum()
-        };
-        cloud.month.requests = total("workers", "requests");
-        cloud.month.cpu_ms = total("workers", "cpuTimeUs") / 1000.0;
-        cloud.month.d1_rows_read = total("d1", "rowsRead");
-        cloud.month.d1_rows_written = total("d1", "rowsWritten");
+        cloud.month = Month::from_analytics(&data, now, cloud.month.d1_storage_bytes)?;
         Ok(())
     }
 
@@ -525,6 +550,19 @@ impl From<&Value> for LogEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_missing_totals_from_zero_and_converts_cpu() {
+        let now = Utc::now();
+        let data = json!({"workers":[{"sum":{"requests":0,"cpuTimeUs":1200}}],
+            "d1":[{"sum":{"rowsRead":2,"rowsWritten":0}},{"sum":{"rowsRead":4}}]});
+        let month = Month::from_analytics(&data, now, None).unwrap();
+        assert_eq!(month.requests, Some(0.0));
+        assert_eq!(month.cpu_ms, Some(1.2));
+        assert_eq!(month.d1_rows_read, Some(6.0));
+        assert_eq!(month.d1_rows_written, None);
+        assert!(Month::from_analytics(&json!({"workers":[],"d1":null}), now, Some(0.0)).is_err());
+    }
 
     #[test]
     fn history_uses_stable_cursors_and_deduplicates_by_event_id() {

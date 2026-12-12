@@ -1053,52 +1053,53 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
 }
 
 fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) {
-    let inner = section(frame, area, "▤", "Paid plan", "included this month, UTC");
-    let Some(cloud) = cloud.filter(|c| c.month_ok) else {
+    let Some(cloud) =
+        cloud.filter(|c| c.month.observed_at.is_some() || c.month.d1_storage_bytes.is_some())
+    else {
+        let inner = section(frame, area, "▤", "Paid plan", "UTC");
         return no_data(frame, app, inner);
     };
-    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
     let m = &cloud.month;
-    let used = |value: f64, included: f64| format!("{} / {}", short(value), short(included));
-    meter(
-        frame,
-        rows[0],
-        "Requests",
-        m.requests / INCLUDED_REQUESTS,
-        used(m.requests, INCLUDED_REQUESTS),
-    );
-    meter(
-        frame,
-        rows[1],
-        "CPU ms",
-        m.cpu_ms / INCLUDED_CPU_MS,
-        used(m.cpu_ms, INCLUDED_CPU_MS),
-    );
-    meter(
-        frame,
-        rows[2],
-        "D1 reads",
-        m.d1_rows_read / INCLUDED_D1_ROWS_READ,
-        used(m.d1_rows_read, INCLUDED_D1_ROWS_READ),
-    );
-    meter(
-        frame,
-        rows[3],
-        "D1 writes",
-        m.d1_rows_written / INCLUDED_D1_ROWS_WRITTEN,
-        used(m.d1_rows_written, INCLUDED_D1_ROWS_WRITTEN),
-    );
-    meter(
-        frame,
-        rows[4],
-        "D1 size",
-        m.d1_storage_bytes / INCLUDED_D1_STORAGE_BYTES,
-        format!(
-            "{} / {}",
-            bytes(m.d1_storage_bytes),
-            bytes(INCLUDED_D1_STORAGE_BYTES)
-        ),
-    );
+    let current = m.current_at(Utc::now());
+    let note = if !current {
+        "awaiting this month · UTC"
+    } else if !cloud.month_ok {
+        "stale · UTC"
+    } else {
+        "included this month, UTC"
+    };
+    let inner = section(frame, area, "▤", "Paid plan", note);
+    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
+    let metrics = [
+        ("Requests", m.requests, INCLUDED_REQUESTS),
+        ("CPU ms", m.cpu_ms, INCLUDED_CPU_MS),
+        ("D1 reads", m.d1_rows_read, INCLUDED_D1_ROWS_READ),
+        ("D1 writes", m.d1_rows_written, INCLUDED_D1_ROWS_WRITTEN),
+    ];
+    for (&row, (label, amount, included)) in rows.iter().zip(metrics) {
+        if let Some(value) = amount.filter(|_| current) {
+            meter(
+                frame,
+                row,
+                label,
+                value / included,
+                format!("{} / {}", short(value), short(included)),
+            );
+        } else {
+            fact(frame, row, label, vec![muted("unavailable")]);
+        }
+    }
+    if let Some(storage) = m.d1_storage_bytes {
+        meter(
+            frame,
+            rows[4],
+            "D1 size",
+            storage / INCLUDED_D1_STORAGE_BYTES,
+            format!("{} / {}", bytes(storage), bytes(INCLUDED_D1_STORAGE_BYTES)),
+        );
+    } else {
+        fact(frame, rows[4], "D1 size", vec![muted("unavailable")]);
+    }
     let this = match &cloud.envs[app.env].d1 {
         Some(d1) => vec![
             Span::styled(bytes(d1.size_bytes), Style::new().fg(TEXT)),
@@ -1618,11 +1619,12 @@ mod tests {
         app.update(Msg::Cloud(Box::new(Cloud {
             envs: [stats, EnvStats::default()],
             month: crate::cf::Month {
-                requests: 41_000.0,
-                cpu_ms: 2_300_000.0,
-                d1_rows_read: 24_000_000.0,
-                d1_rows_written: 61_000.0,
-                d1_storage_bytes: 6.4e6,
+                observed_at: Some(Utc::now()),
+                requests: Some(41_000.0),
+                cpu_ms: Some(2_300_000.0),
+                d1_rows_read: Some(24_000_000.0),
+                d1_rows_written: Some(61_000.0),
+                d1_storage_bytes: Some(6.4e6),
             },
             problems: vec![],
             traffic_ok: true,

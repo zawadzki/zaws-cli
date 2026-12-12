@@ -221,7 +221,6 @@ impl App {
                     new.traffic_ok |= old.traffic_ok;
                     new.deploys_ok |= old.deploys_ok;
                     new.d1_ok |= old.d1_ok;
-                    new.month_ok |= old.month_ok;
                 }
                 if traffic_now {
                     self.cloud_at = Some(Utc::now());
@@ -642,14 +641,30 @@ impl App {
             }
             // Past the included amounts the Paid plan bills overage; nothing stops working.
             let m = &cloud.month;
+            let current = m.current_at(Utc::now());
             let quota = [
-                (m.requests / INCLUDED_REQUESTS, "requests"),
-                (m.cpu_ms / INCLUDED_CPU_MS, "CPU time"),
-                (m.d1_rows_read / INCLUDED_D1_ROWS_READ, "D1 reads"),
-                (m.d1_rows_written / INCLUDED_D1_ROWS_WRITTEN, "D1 writes"),
-                (m.d1_storage_bytes / INCLUDED_D1_STORAGE_BYTES, "D1 storage"),
+                (
+                    m.requests.filter(|_| current),
+                    INCLUDED_REQUESTS,
+                    "requests",
+                ),
+                (m.cpu_ms.filter(|_| current), INCLUDED_CPU_MS, "CPU time"),
+                (
+                    m.d1_rows_read.filter(|_| current),
+                    INCLUDED_D1_ROWS_READ,
+                    "D1 reads",
+                ),
+                (
+                    m.d1_rows_written.filter(|_| current),
+                    INCLUDED_D1_ROWS_WRITTEN,
+                    "D1 writes",
+                ),
+                (m.d1_storage_bytes, INCLUDED_D1_STORAGE_BYTES, "D1 storage"),
             ];
-            for (used, what) in quota {
+            for (value, included, what) in quota {
+                let Some(used) = value.map(|v| v / included) else {
+                    continue;
+                };
                 if used > 0.8 {
                     score -= 10;
                     reasons.push(format!(

@@ -12,7 +12,7 @@ const CPU: &str = "$workers.cpuTimeMs";
 const WALL: &str = "$workers.wallTimeMs";
 const LIMIT: usize = 2000;
 const SLOW: usize = 50;
-const MERGED: usize = 8;
+const MERGED: usize = 12;
 pub const LABELS: [&str; 10] = [
     "Requests", "Errors", "CPU sum", "CPU p50", "CPU p95", "CPU p99", "Wall p50", "Wall p95",
     "Wall p99", "Hit rate",
@@ -193,7 +193,9 @@ fn query(base: &Value, groups: &[&str], calcs: Vec<Value>, limit: usize) -> Valu
     params["limit"] = json!(limit);
     params["groupBys"] = groups
         .iter()
-        .map(|key| json!({"type":"string","value":key}))
+        .map(
+            |&key| json!({"type":if matches!(key,CPU|WALL) {"number"} else {"string"},"value":key}),
+        )
         .collect();
     params["calculations"] = Value::Array(calcs);
     params["filters"].as_array_mut().unwrap().push(
@@ -268,6 +270,57 @@ fn counts(result: &Value, cache: bool) -> Result<HashMap<String, (f64, f64)>> {
         }
     }
     Ok(totals)
+}
+
+fn restrict(body: &mut Value, paths: &[(&str, f64)]) {
+    let filters: Vec<_> = paths
+        .iter()
+        .map(|(path, _)| json!({"key":TRIGGER,"type":"string","operation":"eq","value":path}))
+        .collect();
+    body["parameters"]["filters"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"group","filterCombination":"or","filters":filters}));
+}
+
+/// Combine server-side frequency counts for smaller groups. A partial distribution
+/// cannot identify even the median reliably, so require the full route count.
+fn merge_histograms(routes: &mut [Route], result: &Value) -> Result<()> {
+    let mut groups: HashMap<String, Vec<([f64; 2], f64)>> = HashMap::new();
+    for row in rows(result, "volume")? {
+        let Some(name) = group(row, TRIGGER).and_then(normalize) else {
+            continue;
+        };
+        let timing = |key: &str| {
+            row["groups"].as_array()?.iter().find(|g| g["key"] == key)?["value"].as_f64()
+        };
+        if let (Some(cpu), Some(wall), Some(n)) = (timing(CPU), timing(WALL), value(row)) {
+            groups.entry(name).or_default().push(([cpu, wall], n));
+        }
+    }
+    for route in routes {
+        let Some(bins) = groups.get_mut(&route.name) else {
+            continue;
+        };
+        let total: f64 = bins.iter().map(|(_, n)| n).sum();
+        if total <= 0.0 || route.values[0] != Some(total) {
+            continue;
+        }
+        for field in 0..2 {
+            bins.sort_by(|a, b| a.0[field].total_cmp(&b.0[field]));
+            for (i, p) in [0.50, 0.95, 0.99].into_iter().enumerate() {
+                let mut rank = (total * p).ceil();
+                for (times, count) in bins.iter() {
+                    rank -= count;
+                    if rank <= 0.0 {
+                        route.values[3 + field * 3 + i] = Some(times[field]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn load(base: &Value, mut fetch: impl FnMut(Value) -> Result<Value>) -> Result<Report> {
@@ -379,31 +432,56 @@ pub fn load(base: &Value, mut fetch: impl FnMut(Value) -> Result<Value>) -> Resu
         .routes
         .sort_by(|a, b| b.values[0].partial_cmp(&a.values[0]).unwrap());
     // Percentiles cannot be added or averaged. Ask for the union of each busy group's paths.
+    let mut tail = Vec::new();
+    let mut volume = 0.0;
+    let mut batched = 0;
+    for route in report.routes.iter().rev() {
+        let paths = &members[&route.name];
+        let count = route.values[0].unwrap_or_default();
+        if paths.len() > 1 && tail.len() + paths.len() <= 64 && volume + count < LIMIT as f64 {
+            tail.extend_from_slice(paths);
+            volume += count;
+            batched += 1;
+        }
+    }
+    if batched > 1 {
+        let mut body = query(
+            base,
+            &[TRIGGER, CPU, WALL],
+            vec![json!({"operator":"count","alias":"volume"})],
+            LIMIT,
+        );
+        restrict(&mut body, &tail);
+        // Missing or incomplete distributions fall back to a direct group query below.
+        if let Ok(result) = fetch(body) {
+            let _ = merge_histograms(&mut report.routes, &result);
+        }
+    }
     let mut budget = MERGED;
-    let mut incomplete = false;
     for route in &mut report.routes {
         let paths = &members[&route.name];
         if paths.len() < 2 {
             continue;
         }
-        if budget == 0 || paths.len() > 64 {
-            incomplete = true;
+        if route.values[3..9].iter().all(Option::is_some) {
+            continue;
+        }
+        if paths.len() > 64 || budget == 0 {
             continue;
         }
         budget -= 1;
         let mut body = query(base, &[], calcs.clone(), 1);
-        let filters: Vec<_> = paths
-            .iter()
-            .map(|(path, _)| json!({"key":TRIGGER,"type":"string","operation":"eq","value":path}))
-            .collect();
-        body["parameters"]["filters"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"kind":"group","filterCombination":"or","filters":filters}));
+        restrict(&mut body, paths);
         let Ok(result) = fetch(body) else {
-            incomplete = true;
             continue;
         };
+        let matched = rows(&result, "volume")
+            .ok()
+            .and_then(|r| r.first())
+            .and_then(value);
+        if matched != route.values[0] {
+            continue;
+        }
         for (i, key) in ALIASES.iter().enumerate().skip(1) {
             route.values[i + 2] = rows(&result, key)
                 .ok()
@@ -411,7 +489,11 @@ pub fn load(base: &Value, mut fetch: impl FnMut(Value) -> Result<Value>) -> Resu
                 .and_then(value);
         }
     }
-    if incomplete {
+    if report
+        .routes
+        .iter()
+        .any(|r| members[&r.name].len() > 1 && r.values[3..9].contains(&None))
+    {
         report.partial.push("some merged timings unavailable");
     }
     Ok(report)
@@ -459,6 +541,37 @@ mod tests {
     }
 
     #[test]
+    fn merged_timings_require_complete_frequency_counts() {
+        let bin = |name: &str, cpu: u64, wall: u64, n: u64| {
+            json!({"groups":[
+            {"key":TRIGGER,"value":name},{"key":CPU,"value":cpu},{"key":WALL,"value":wall}],"value":n})
+        };
+        let data = json!({"calculations":[{"alias":"volume","aggregates":[
+            bin("GET /blog/a",0,200,9),bin("GET /blog/b",3,10,1)
+        ]}]});
+        let mut routes = [Route {
+            name: "GET /blog/:slug".into(),
+            ..Default::default()
+        }];
+        routes[0].values[0] = Some(11.);
+        merge_histograms(&mut routes, &data).unwrap();
+        assert!(routes[0].values[3].is_none());
+        routes[0].values[0] = Some(10.);
+        merge_histograms(&mut routes, &data).unwrap();
+        assert_eq!(
+            routes[0].values[3..9],
+            [
+                Some(0.),
+                Some(3.),
+                Some(3.),
+                Some(200.),
+                Some(200.),
+                Some(200.)
+            ]
+        );
+    }
+
+    #[test]
     fn normalizes_paths_and_preserves_methods() {
         for (trigger, key) in [
             (
@@ -496,7 +609,7 @@ mod tests {
             json!({"calculations":[{"alias":"volume","aggregates":[row(second,2)]}]}),
             json!({"calculations":[{"alias":"volume","aggregates":[tagged(first,CACHE,"HIT",3),tagged(second,CACHE,"MISS",1)]}]}),
             json!({"calculations":[{"alias":"wall","aggregates":[tagged(first,ID,"req",150)]},{"alias":"cpu","aggregates":[tagged(first,ID,"req",0)]}]}),
-            json!({"calculations":[{"alias":"cpu99","aggregates":[{"value":93}]}]}),
+            json!({"calculations":[{"alias":"volume","aggregates":[{"value":10}]},{"alias":"cpu99","aggregates":[{"value":93}]}]}),
         ].into_iter();
         let data = load(&json!({"parameters":{"filters":[]}}), |body| {
             assert_eq!(body["view"], "calculations");

@@ -677,12 +677,19 @@ mod tests {
             crate::config::account_id(),
         )?;
         let now = Utc::now();
-        let data = c.performance(0, now - Span::hours(1), now)?;
+        let data = c.performance(0, now - Span::hours(24), now)?;
         println!(
             "{} routes, {} slow requests, partial: {:?}",
             data.routes.len(),
             data.slow.len(),
             data.partial
+        );
+        println!(
+            "Complete timing rows: {}",
+            data.routes
+                .iter()
+                .filter(|r| r.values[3..9].iter().all(Option::is_some))
+                .count()
         );
         assert!(data.routes.iter().all(|r| !r.name.contains('?')));
         assert!(
@@ -694,7 +701,7 @@ mod tests {
             let page = c.history(&LogQuery {
                 env: 0,
                 generation: 0,
-                from: now - Span::hours(1),
+                from: now - Span::hours(24),
                 to: now,
                 text: String::new(),
                 version: None,

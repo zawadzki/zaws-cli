@@ -1,5 +1,7 @@
 //! Drawing. Catppuccin Mocha colours on the terminal's own background.
 
+mod routes;
+
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
@@ -48,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Overview if app.show_usage => draw_forecast(frame, app, body, Utc::now()),
         Tab::Overview if app.comparison.is_some() => draw_comparison(frame, app, body),
         Tab::Overview => draw_overview(frame, app, body),
+        Tab::Performance => routes::draw(frame, app, body),
         Tab::Logs => draw_logs(frame, app, body),
     }
     draw_footer(frame, app, footer);
@@ -227,6 +230,13 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     ];
     spans.extend(tab("Overview", "1", app.tab == Tab::Overview));
     spans.extend(tab("Logs", "2", app.tab == Tab::Logs));
+    if area.width < 106 {
+        spans.drain(0..2);
+    }
+    if area.width < 82 && app.tab == Tab::Performance {
+        spans.clear();
+    }
+    spans.extend(tab("Performance", "3", app.tab == Tab::Performance));
 
     let busy = if app.busy > 0 {
         SPINNER[(app.tick as usize) % SPINNER.len()]
@@ -303,6 +313,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("tab", "logs"),
             ("?", "help"),
             ("q", "quit"),
+        ],
+        Tab::Performance if app.performance.slow => &[
+            ("enter", "inspect"),
+            ("w", "routes"),
+            ("t", "range"),
+            ("r", "refresh"),
+        ],
+        Tab::Performance => &[
+            ("s", "sort"),
+            ("S", "reverse"),
+            ("w", "slow"),
+            ("t", "range"),
+            ("r", "refresh"),
         ],
         Tab::Logs if app.full_event.is_some() => {
             &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")]
@@ -1765,7 +1788,11 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
     }
     lines.extend([
         key("j/k, Enter", "Overview: select an error group and open its logs"),
-        key("1 / 2", "Overview / Logs (tab switches)"),
+        key("1 / 2 / 3", "Overview / Logs / Performance (Tab cycles)"),
+        key("s / S","Performance: cycle sort column / reverse order"),
+        key("w", "Routes / slowest requests · Enter inspects a slow request"),
+        key("t / r","Performance: choose a window / refresh the window"),
+        muted("  Times are ms. Dashes mean unavailable. Logs may be sampled.").into(),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2167,6 +2194,67 @@ mod tests {
         app.update(Msg::NoCloud("No token".into()));
         app.select_deployment(0);
         assert!(app.deployment.is_none() && render(&mut app).contains("No token"));
+    }
+
+    #[test]
+    fn performance_renders_missing_values_and_stale_results_at_both_widths() {
+        use crate::performance::{Report, Route, Slow};
+        let mut app = App::new();
+        app.open_performance();
+        let q = app.performance.pending.take().unwrap();
+        let mut route = Route {
+            name: "GET /blog/:slug".into(),
+            ..Default::default()
+        };
+        route.values[0] = Some(100.0);
+        route.values[2] = Some(0.0);
+        let slow = Slow {
+            route: route.name.clone(),
+            id: "req-a".into(),
+            wall: 34.0,
+            cpu: None,
+        };
+        app.update(Msg::Performance(
+            q,
+            Ok(Report {
+                routes: vec![route],
+                slow: vec![slow],
+                partial: vec![],
+            }),
+        ));
+        app.run_history('2');
+        let retry = app.performance.pending.take().unwrap();
+        app.update(Msg::Performance(retry, Err("offline".into())));
+        for (width, height) in [(52, 16), (135, 40)] {
+            app.performance.slow = false;
+            let screen = render_at(&mut app, width, height);
+            for expected in [
+                "Performance",
+                "sampled",
+                "Stale",
+                "offline",
+                "100 req",
+                "GET /blog/:slug",
+                "– hits",
+                "Wall p50/95/99",
+            ] {
+                assert!(screen.contains(expected), "{expected} missing in {screen}");
+            }
+            if width > 100 {
+                assert!(screen.contains("Wall p99") && screen.contains("CPU sum"));
+            }
+            app.performance.slow = true;
+            let screen = render_at(&mut app, width, height);
+            assert!(
+                screen.contains("req-a") && screen.contains("34") && screen.contains("Wall ms")
+            );
+        }
+        let mut app = App::new();
+        app.update(Msg::NoCloud("No token".into()));
+        app.open_performance();
+        assert!(
+            app.performance.pending.is_none() && render_at(&mut app, 52, 16).contains("No token")
+        );
     }
 
     #[test]

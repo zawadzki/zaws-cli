@@ -458,6 +458,16 @@ impl Client {
         Self::unwrap("Workers Logs", response.body_mut().read_json()?)
     }
 
+    pub fn performance(
+        &self,
+        env: usize,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<crate::performance::Report> {
+        let base = log_body(ENVS[env].script, from, to, "");
+        crate::performance::load(&base, |body| self.log_page(body))
+    }
+
     pub fn compare(&self, env: usize, windows: Windows) -> Result<Report> {
         let script = ENVS[env].script;
         let query = r#"
@@ -487,10 +497,18 @@ impl Client {
 
     pub fn history(&self, query: &LogQuery) -> Result<LogPage> {
         let mut body = log_body(ENVS[query.env].script, query.from, query.to, &query.text);
-        if let Some(version) = &query.version {
-            body["parameters"]["filters"].as_array_mut().unwrap().push(json!({
-                "key":"$workers.scriptVersion.id","operation":"eq","type":"string","value":version
-            }));
+        for (key, value) in [
+            ("$workers.scriptVersion.id", &query.version),
+            ("$metadata.requestId", &query.request_id),
+        ] {
+            if let Some(value) = value {
+                body["parameters"]["filters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                        "key":key,"operation":"eq","type":"string","value":value
+                    }));
+            }
         }
         collect_pages(body, HISTORY_PAGES, |body| self.log_page(body))
     }
@@ -516,6 +534,7 @@ pub struct LogQuery {
     pub to: DateTime<Utc>,
     pub text: String,
     pub version: Option<String>,
+    pub request_id: Option<String>,
 }
 
 pub struct LogPage {
@@ -652,6 +671,54 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn live_performance_queries() -> Result<()> {
+        let c = Client::new(
+            crate::config::token().context("missing Cloudflare token")?,
+            crate::config::account_id(),
+        )?;
+        let now = Utc::now();
+        let data = c.performance(0, now - Span::hours(1), now)?;
+        println!(
+            "{} routes, {} slow requests, partial: {:?}",
+            data.routes.len(),
+            data.slow.len(),
+            data.partial
+        );
+        assert!(data.routes.iter().all(|r| !r.name.contains('?')));
+        assert!(
+            data.slow
+                .windows(2)
+                .all(|pair| pair[0].wall >= pair[1].wall)
+        );
+        if let Some(slow) = data.slow.first() {
+            let page = c.history(&LogQuery {
+                env: 0,
+                generation: 0,
+                from: now - Span::hours(1),
+                to: now,
+                text: String::new(),
+                version: None,
+                request_id: Some(slow.id.clone()),
+            })?;
+            assert!(!page.events.is_empty());
+            assert!(
+                page.events
+                    .iter()
+                    .all(|e| e.raw["$metadata"]["requestId"] == slow.id)
+            );
+            println!("Slow request lookup passed");
+        }
+        for (i, key) in crate::performance::LABELS.iter().enumerate() {
+            println!(
+                "{key} present: {}",
+                data.routes.iter().any(|r| r.values[i].is_some())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
     fn live_deployment_queries() -> Result<()> {
         let client = Client::new(
             crate::config::token().context("missing Cloudflare token")?,
@@ -667,6 +734,7 @@ mod tests {
             to: now,
             text: String::new(),
             version: Some(latest.version.clone()),
+            request_id: None,
         })?;
         assert!(
             page.events

@@ -13,6 +13,7 @@ mod deployment;
 mod export;
 mod health;
 mod logo;
+mod performance;
 mod ui;
 mod usage;
 
@@ -88,6 +89,11 @@ fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<Ato
     });
 }
 
+enum Lookup {
+    History(cf::LogQuery),
+    Performance(performance::Query),
+}
+
 struct CompareQuery {
     env: usize,
     generation: u64,
@@ -98,7 +104,7 @@ fn spawn_cloud(
     tx: Sender<Msg>,
     trigger: Receiver<()>,
     logs_trigger: Receiver<()>,
-    queries: Receiver<cf::LogQuery>,
+    queries: Receiver<Lookup>,
     comparisons: Receiver<CompareQuery>,
 ) {
     thread::spawn(move || {
@@ -139,8 +145,19 @@ fn spawn_cloud(
                 if let Some(latest) = queries.try_iter().last() {
                     query = latest;
                 }
-                let result = history_client.history(&query);
-                if history_tx.send(Msg::History(query, result)).is_err() {
+                let message = match query {
+                    Lookup::History(query) => {
+                        let result = history_client.history(&query);
+                        Msg::History(query, result)
+                    }
+                    Lookup::Performance(query) => {
+                        let result = history_client
+                            .performance(query.env, query.from, query.to)
+                            .map_err(|e| e.to_string());
+                        Msg::Performance(query, result)
+                    }
+                };
+                if history_tx.send(message).is_err() {
                     break;
                 }
             }
@@ -215,8 +232,14 @@ fn main() -> Result<()> {
             {
                 view.report = Some(Err("Cloudflare unavailable".into()));
             }
+            if let Some(query) = app.performance.pending.take()
+                && query_tx.send(Lookup::Performance(query)).is_err()
+            {
+                app.performance
+                    .finish(query, Err("Cloudflare unavailable".into()));
+            }
             if let Some(query) = app.pending.take()
-                && query_tx.send(query).is_err()
+                && query_tx.send(Lookup::History(query)).is_err()
             {
                 app.close_history();
                 app.notice = Some(("Cloudflare unavailable".into(), app.tick));
@@ -397,6 +420,44 @@ fn handle_key(
         }
         return;
     }
+    if app.tab == Tab::Performance && !matches!(code, KeyCode::Char('q' | '?')) {
+        let view = &mut app.performance;
+        match code {
+            KeyCode::Char('1') | KeyCode::Tab | KeyCode::Esc => app.tab = Tab::Overview,
+            KeyCode::Char('2') | KeyCode::BackTab => app.tab = Tab::Logs,
+            KeyCode::Char('t') => app.time_picker = true,
+            KeyCode::Char('d') => app.run_history('d'),
+            KeyCode::Char('r' | 'e') => {
+                let range = view
+                    .loading
+                    .or_else(|| view.snapshot.as_ref().map(|(q, _)| *q))
+                    .map_or('2', |q| q.range);
+                if code == KeyCode::Char('e') {
+                    app.switch_environment();
+                }
+                app.run_history(range);
+            }
+            KeyCode::Char('s') | KeyCode::Right | KeyCode::Left if !view.slow => {
+                let count = performance::LABELS.len();
+                view.sort = (view.sort + if code == KeyCode::Left { count - 1 } else { 1 }) % count;
+                view.sort_routes();
+            }
+            KeyCode::Char('S') if !view.slow => {
+                view.ascending = !view.ascending;
+                view.sort_routes();
+            }
+            KeyCode::Char('w') => view.slow = !view.slow,
+            KeyCode::Enter | KeyCode::Char('i') if view.slow => app.open_slow_request(),
+            KeyCode::Char('j') | KeyCode::Down => view.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => view.move_by(-1),
+            KeyCode::PageUp => view.move_by(-10),
+            KeyCode::PageDown => view.move_by(10),
+            KeyCode::Char('g') | KeyCode::Home => view.move_by(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => view.move_by(isize::MAX),
+            _ => {}
+        }
+        return;
+    }
     match code {
         KeyCode::Char('D') if app.tab == Tab::Overview => app.select_deployment(0),
         KeyCode::Char('u') if app.tab == Tab::Overview => app.show_usage = true,
@@ -464,13 +525,10 @@ fn handle_key(
             app.help = true;
             app.help_scroll = 0;
         }
-        KeyCode::Tab | KeyCode::BackTab => {
-            if app.tab == Tab::Overview {
-                app.tab = Tab::Logs;
-            } else {
-                app.leave_logs();
-            }
-        }
+        KeyCode::Char('3') => app.open_performance(),
+        KeyCode::Tab if app.tab == Tab::Overview => app.tab = Tab::Logs,
+        KeyCode::BackTab if app.tab == Tab::Logs => app.leave_logs(),
+        KeyCode::Tab | KeyCode::BackTab => app.open_performance(),
         KeyCode::Char('1') => app.leave_logs(),
         KeyCode::Char('2') => app.tab = Tab::Logs,
         KeyCode::Char('e') => app.switch_environment(),
@@ -761,6 +819,74 @@ mod tests {
         assert!(app.deployment.is_none() && app.env == 1);
         press(&mut app, KeyCode::Char('D'));
         assert!(app.deployment.is_none());
+    }
+
+    #[test]
+    fn performance_scopes_queries_and_restores_slow_selection() {
+        let mut app = App::new();
+        app.search = "unrelated".into();
+        app.errors_only = true;
+        press(&mut app, KeyCode::Char('3'));
+        let first = app.performance.pending.take().unwrap();
+        assert_eq!((first.to - first.from).num_hours(), 1);
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('1'));
+        let range = app.performance.pending.take().unwrap();
+        assert_eq!((range.to - range.from).num_minutes(), 15);
+        app.update(Msg::Performance(first, Err("old".into())));
+        assert!(app.performance.error.is_none());
+        let slow = ["one", "two"]
+            .into_iter()
+            .map(|id| performance::Slow {
+                route: "GET /".into(),
+                id: id.into(),
+                cpu: Some(0.0),
+                wall: 20.0,
+            })
+            .collect();
+        app.update(Msg::Performance(
+            range,
+            Ok(performance::Report {
+                slow,
+                ..Default::default()
+            }),
+        ));
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let query = app.pending.take().unwrap();
+        assert!(app.tab == Tab::Logs && query.text.is_empty());
+        assert_eq!(query.request_id.as_deref(), Some("two"));
+        assert_eq!((query.from, query.to), (range.from, range.to));
+        let event = |id: &str| {
+            cf::LogEvent::from(&serde_json::json!({"$metadata":{"requestId":id,"level":"info"}}))
+        };
+        app.update(Msg::History(
+            query,
+            Ok(cf::LogPage {
+                events: vec![event("one"), event("two")],
+                limited: false,
+            }),
+        ));
+        assert_eq!(app.visible_logs().len(), 1);
+        assert_eq!(app.selected_request_id(), Some("two"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.tab == Tab::Performance && app.performance.slow && app.history.is_none());
+        assert_eq!(app.performance.requests.selected(), Some(1));
+        assert!(app.errors_only && app.search == "unrelated");
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.performance.snapshot.is_none());
+        let staging = app.performance.pending.take().unwrap();
+        assert_eq!(staging.env, 1);
+        assert_eq!(staging.range, '1');
+        app.update(Msg::Performance(range, Err("old env".into())));
+        assert!(app.performance.error.is_none());
+        press(&mut app, KeyCode::BackTab);
+        assert!(app.tab == Tab::Logs);
+        press(&mut app, KeyCode::Tab);
+        assert!(app.tab == Tab::Performance);
+        press(&mut app, KeyCode::Tab);
+        assert!(app.tab == Tab::Overview);
     }
 
     #[test]

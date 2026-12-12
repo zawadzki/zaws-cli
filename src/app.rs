@@ -12,6 +12,7 @@ use crate::config::{
 };
 use crate::deployment::{Report, Windows};
 use crate::health::{Cache, Probe};
+use crate::performance;
 
 pub const HISTORY: usize = 60;
 
@@ -20,6 +21,7 @@ pub enum Msg {
     Health(usize, usize, Probe),
     Cloud(Box<Cloud>),
     Comparison(u64, Result<Box<Report>, String>),
+    Performance(performance::Query, Result<performance::Report, String>),
     History(LogQuery, anyhow::Result<LogPage>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
@@ -32,6 +34,7 @@ pub enum Msg {
 pub enum Tab {
     Overview,
     Logs,
+    Performance,
 }
 
 #[derive(Default)]
@@ -105,6 +108,7 @@ pub struct App {
     pub export: Option<crate::export::Export>,
     pub follow: bool,
     pub paused: Option<Vec<LogEvent>>,
+    pub performance: performance::View,
     pub time_picker: bool,
     pub history: Option<HistoryView>,
     pub pending: Option<LogQuery>,
@@ -163,6 +167,7 @@ impl App {
             export: None,
             follow: false,
             paused: None,
+            performance: Default::default(),
             time_picker: false,
             history: None,
             pending: None,
@@ -269,6 +274,11 @@ impl App {
                     view.report = Some(report);
                 }
             }
+            Msg::Performance(query, result) => {
+                if query.env == self.env {
+                    self.performance.finish(query, result);
+                }
+            }
             Msg::History(query, result) => {
                 if query.env != self.env
                     || self
@@ -368,6 +378,7 @@ impl App {
         self.leave_logs();
         self.tab = tab;
         self.env = (self.env + 1) % ENVS.len();
+        self.performance = Default::default();
         self.selected_group = None;
         self.sync_group_selection();
         self.log_table.select(Some(0));
@@ -443,7 +454,31 @@ impl App {
             return;
         }
         let version = list[index].version.clone();
-        self.start_history(from, to, Some(version));
+        self.start_history(from, to, Some(version), None);
+        self.tab = Tab::Logs;
+    }
+
+    pub fn open_performance(&mut self) {
+        self.leave_logs();
+        self.deployment = None;
+        self.tab = Tab::Performance;
+        self.run_history('2');
+    }
+
+    pub fn open_slow_request(&mut self) {
+        let view = &self.performance;
+        let Some((query, report)) = &view.snapshot else {
+            return;
+        };
+        let Some(request) = report.slow.get(view.requests.selected().unwrap_or(0)) else {
+            return;
+        };
+        let id = request.id.clone();
+        self.start_history(query.from, query.to, None, Some(id.clone()));
+        self.request = Some(RequestView {
+            id,
+            origin: serde_json::Value::Null,
+        });
         self.tab = Tab::Logs;
     }
 
@@ -472,10 +507,27 @@ impl App {
             }
             _ => return,
         };
-        self.start_history(from, to, None);
+        if self.tab == Tab::Performance {
+            self.generation += 1;
+            self.performance.start(performance::Query {
+                env: self.env,
+                generation: self.generation,
+                range,
+                from,
+                to,
+            });
+        } else {
+            self.start_history(from, to, None, None);
+        }
     }
 
-    fn start_history(&mut self, from: DateTime<Utc>, to: DateTime<Utc>, version: Option<String>) {
+    fn start_history(
+        &mut self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        version: Option<String>,
+        request_id: Option<String>,
+    ) {
         let origin = self.selected_event().map(|e| e.raw.clone());
         let saved_filters = version.as_ref().map(|_| {
             let filters = (
@@ -493,8 +545,13 @@ impl App {
             generation: self.generation,
             from,
             to,
-            text: self.search.clone(),
+            text: if request_id.is_some() {
+                String::new()
+            } else {
+                self.search.clone()
+            },
             version,
+            request_id,
         };
         self.pending = Some(query.clone());
         self.history = Some(HistoryView {
@@ -524,6 +581,10 @@ impl App {
     pub fn close_history(&mut self) {
         self.pending = None;
         if let Some(view) = self.history.take() {
+            if view.query.request_id.is_some() {
+                self.request = None;
+                self.tab = Tab::Performance;
+            }
             if let Some((search, errors, probes)) = view.saved_filters {
                 self.search = search;
                 self.errors_only = errors;
@@ -600,7 +661,13 @@ impl App {
     }
 
     pub fn close_request(&mut self) {
-        if let Some(view) = self.request.take() {
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|v| v.query.request_id.is_some())
+        {
+            self.close_history();
+        } else if let Some(view) = self.request.take() {
             self.restore_selection(&view.origin);
         }
     }

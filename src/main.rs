@@ -8,6 +8,7 @@
 mod app;
 mod cf;
 mod config;
+mod export;
 mod health;
 mod logo;
 mod ui;
@@ -244,6 +245,16 @@ fn handle_key(
         app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
         return;
     }
+    if let Some(export) = app.export.take() {
+        if code == KeyCode::Enter {
+            let message = match export.save(std::path::Path::new(".")) {
+                Ok(()) => format!("Saved ./{}", export.name),
+                Err(err) => format!("Export failed: {err}"),
+            };
+            app.notice = Some((message, app.tick));
+        }
+        return;
+    }
     if app.full_event.is_some() {
         match code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.full_event = None,
@@ -285,6 +296,12 @@ fn handle_key(
         return;
     }
     match code {
+        KeyCode::Char('x') if app.tab == Tab::Logs => {
+            app.export = export::Export::prepare(app.env_name(), &app.visible_logs());
+            if app.export.is_none() {
+                app.notice = Some(("No events to export".into(), app.tick));
+            }
+        }
         KeyCode::Esc if app.request.is_some() => app.close_request(),
         KeyCode::Esc if app.history.is_some() => app.close_history(),
         KeyCode::Char('r') if app.history.is_some() => app.retry_history(),

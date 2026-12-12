@@ -86,6 +86,7 @@ pub struct App {
     pub logs: [Option<Vec<LogEvent>>; 2],
     /// Why the latest logs refresh failed, cleared by the next good one.
     pub logs_error: [Option<String>; 2],
+    pub export: Option<crate::export::Export>,
     pub follow: bool,
     pub paused: Option<Vec<LogEvent>>,
     pub time_picker: bool,
@@ -139,6 +140,7 @@ impl App {
             no_cloud: None,
             logs: [None, None],
             logs_error: [None, None],
+            export: None,
             follow: false,
             paused: None,
             time_picker: false,

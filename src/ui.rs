@@ -52,6 +52,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help {
         draw_help(frame, app);
     }
+    if let Some(export) = &app.export {
+        let [popup] = Layout::horizontal([Constraint::Length(58)])
+            .flex(Flex::Center)
+            .areas(frame.area());
+        let [popup] = Layout::vertical([Constraint::Length(8)])
+            .flex(Flex::Center)
+            .areas(popup);
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(format!("Save {} filtered events?", export.count)),
+                Line::from(format!("./{}", export.name)).fg(MAUVE),
+                Line::from(""),
+                Line::from("Raw IDs and messages become group numbers."),
+                Line::from("URLs, headers and bodies are omitted."),
+                Line::from("Enter saves · any other key cancels").fg(PEACH),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .block(panel("Redacted export", "↓")),
+            popup,
+        );
+    }
     if app.confirm_quit {
         draw_confirm_quit(frame);
     }
@@ -276,6 +299,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs => &[
             ("/", "search"),
             ("t", "range"),
+            ("x", "export"),
             ("l", "follow"),
             ("space", "pause"),
             ("i", "request"),
@@ -1297,6 +1321,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("t / d", "Send current search to Cloudflare for a range / since deploy"),
         key("r / Esc", "In a query: reload the snapshot / return to local logs"),
         key("l / Space", "Live list: follow newest / pause or resume the sample"),
+        key("x", "Export filtered logs as redacted JSON Lines in this directory"),
         key("n / N", "Next / previous search match"),
         key("f", "Logs: errors only"),
         key("p", "Logs: show or hide our own page probes"),
@@ -1592,6 +1617,23 @@ mod tests {
             );
             app.close_history();
             assert!(app.visible_logs().is_empty());
+        }
+    }
+
+    #[test]
+    fn export_preview_is_frozen_across_refreshes() {
+        let mut app = sample();
+        app.tab = Tab::Logs;
+        app.errors_only = true;
+        app.export = crate::export::Export::prepare(app.env_name(), &app.visible_logs());
+        app.update(Msg::Logs(0, Ok(vec![])));
+        for (w, h) in [(52, 16), (130, 42)] {
+            let screen = render_at(&mut app, w, h);
+            assert!(
+                screen.contains("1 filtered")
+                    && screen.contains("Enter saves")
+                    && screen.contains(".jsonl")
+            );
         }
     }
 

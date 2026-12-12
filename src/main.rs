@@ -8,6 +8,7 @@
 mod app;
 mod cf;
 mod config;
+mod content;
 mod export;
 mod health;
 mod logo;

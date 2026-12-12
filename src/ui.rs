@@ -656,6 +656,17 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
             Line::from(Span::styled(code_text, Style::new().fg(color))).right_aligned(),
             code,
         );
+        if let Some(reason) = check.last.as_ref().and_then(|p| p.issue.as_deref()) {
+            frame.render_widget(
+                Line::from(reason).fg(RED),
+                Rect {
+                    x: time.x,
+                    width: row.right().saturating_sub(time.x),
+                    ..row
+                },
+            );
+            continue;
+        }
         frame.render_widget(
             Line::from(muted(
                 ms.map(|ms| format!("{ms} ms"))
@@ -678,7 +689,16 @@ fn draw_pages(frame: &mut Frame, app: &App, area: Rect) {
                 tag,
             );
         }
-        if !locked {
+        if let Some(count) = check.last.as_ref().and_then(|p| p.content.urls) {
+            frame.render_widget(
+                Line::from(muted(format!("{count} URLs"))),
+                Rect {
+                    x: tag.x,
+                    width: row.right().saturating_sub(tag.x),
+                    ..row
+                },
+            );
+        } else if !locked {
             let history: Vec<(u64, bool)> = check
                 .history
                 .iter()
@@ -1462,6 +1482,8 @@ mod tests {
                     locked: false,
                     cache: ["/", "/blog"].contains(&path).then_some(Cache::Hit),
                     missed_again: false,
+                    issue: None,
+                    content: Default::default(),
                 })
                 .collect::<Vec<_>>()
         };
@@ -1685,6 +1707,8 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                issue: None,
+                content: Default::default(),
             })
             .collect();
         probes[0] = Probe {
@@ -1693,11 +1717,13 @@ mod tests {
             locked: false,
             cache: None,
             missed_again: false,
+            issue: None,
+            content: Default::default(),
         };
         health(&mut app, 0, probes);
         let (score, reasons) = app.health();
         assert_eq!(score, 80);
-        assert_eq!(reasons, ["production Home failing"]);
+        assert_eq!(reasons, ["production Home HTTP 500 · expected 200"]);
     }
 
     #[test]
@@ -1711,6 +1737,8 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                issue: None,
+                content: Default::default(),
             })
             .collect();
         health(&mut app, 0, failing);
@@ -1733,6 +1761,8 @@ mod tests {
                 locked: true,
                 cache: None,
                 missed_again: false,
+                issue: None,
+                content: Default::default(),
             })
             .collect();
         health(&mut app, 1, locked);
@@ -1882,6 +1912,8 @@ mod tests {
                 locked: false,
                 cache: None,
                 missed_again: false,
+                issue: None,
+                content: Default::default(),
             })
             .collect();
         probes.last_mut().unwrap().result = Err("timed out".into());

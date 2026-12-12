@@ -592,7 +592,14 @@ impl App {
                 };
                 if !probe.ok() {
                     score -= 20 / weight;
-                    reasons.push(format!("{} {label} failing", ENVS[env].name));
+                    let detail = match (&probe.result, &probe.issue) {
+                        (Ok((status, _)), Some(reason)) => format!("HTTP {status} · {reason}"),
+                        (Ok((status, _)), None) => {
+                            format!("HTTP {status} · expected {}", probe.expected)
+                        }
+                        (Err(_), _) => "down".to_owned(),
+                    };
+                    reasons.push(format!("{} {label} {detail}", ENVS[env].name));
                 } else if probe.missed_again {
                     score -= 11 / weight;
                     reasons.push(format!("{} {label} not cached", ENVS[env].name));

@@ -27,7 +27,12 @@ pub const ENVS: [Env; 2] = [
     },
 ];
 
-/// (label, path, expected status). The last one checks that a missing page really answers 404.
+/// Preview pages deliberately point to the public site too.
+pub const SITE_ORIGIN: &str = ENVS[0].url;
+pub const HOME_TITLE: &str = "Damian Zawadzki — Full-stack Dev.";
+pub const MCP_TOOLS: &[&str] = &["findProjects", "findPosts", "findHomepage", "uploadMedia"];
+
+/// (label, path, expected status). Content checks live in content.rs.
 pub const CHECKS: &[(&str, &str, u16)] = &[
     ("Home", "/", 200),
     ("Blog", "/blog", 200),

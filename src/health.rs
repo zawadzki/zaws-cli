@@ -139,7 +139,7 @@ pub fn probe_all(
     })
 }
 
-fn probe(
+pub fn probe(
     agent: &ureq::Agent,
     base: &str,
     path: &str,

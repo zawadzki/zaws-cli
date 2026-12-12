@@ -150,9 +150,7 @@ pub enum Mood {
 fn mood(app: &App, score: u8) -> Mood {
     match score {
         _ if !app.checks[0].iter().any(|c| c.last.is_some()) => Mood::Checking,
-        90.. => Mood::Good,
-        70.. => Mood::Warn,
-        _ => Mood::Bad,
+        _ => [Mood::Good, Mood::Warn, Mood::Bad][crate::app::grade(score) as usize],
     }
 }
 
@@ -1857,6 +1855,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("w / r", "History: 7 or 30 days / reload. zaws-cli report --days 7 prints it"),
         muted("  Uptime counts observed time only; gaps are listed separately.").into(),
         muted("  zaws-cli watch --notify records headless and alerts on macOS.").into(),
+        muted("  zaws-cli status [--json] / doctor: one-shot health / setup checks.").into(),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),

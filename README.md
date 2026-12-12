@@ -51,7 +51,7 @@ zaws-cli watch --notify    # also send macOS notifications
 zaws-cli report --days 7   # Markdown summary of both environments, 1 to 90 days
 ```
 
-`watch` uses the dashboard's intervals and makes the same requests. Running it next to the dashboard doubles the probes. It alerts once when an environment fails two rounds in a row and once when it recovers. Invalid arguments exit with code 2.
+`watch` uses the dashboard's intervals and makes the same requests. Running it next to the dashboard doubles the probes. It alerts once when an environment fails two rounds in a row and once when it recovers.
 
 ## Comparing deployments
 
@@ -151,6 +151,25 @@ zaws-cli
 To run without installing, use `cargo run --release`.
 
 Without a Cloudflare API token, the app runs only the page probes. Press `?` in the app for keyboard shortcuts and setup instructions.
+
+## Status and diagnostics
+
+```sh
+zaws-cli status          # probe both sites and load Cloudflare once, then exit
+zaws-cli status --json   # the same as JSON: score, grade, reasons, every check and Cloudflare's state
+zaws-cli doctor          # check credentials, token permissions, Access, MCP keys and the history file
+```
+
+`status` uses the dashboard's health score and does not record history.
+
+| Exit code | `status` | `doctor` |
+| --- | --- | --- |
+| 0 | All clear (score 90–100) | Every check passed or is optional and unset |
+| 1 | Degraded (70–89) | A check failed |
+| 2 | Trouble (below 70) | – |
+| 64 | Invalid arguments | Invalid arguments |
+
+Without a token, `status` judges the probes only, as the dashboard does. A token that is set but fails counts as unavailable stats and lowers the score. `doctor` makes one small read for each token permission and probes staging's home page and each MCP endpoint that has a key. It shows where each secret comes from and its length, never its value, and the account ID's last four characters only.
 
 ## Cloudflare token
 

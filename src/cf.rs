@@ -468,6 +468,37 @@ impl Client {
         crate::performance::load(&base, |body| self.log_page(body))
     }
 
+    /// One small read per token permission the dashboard needs, each judged on its own.
+    pub fn permissions(&self) -> [(&'static str, Result<()>); 4] {
+        let now = Utc::now();
+        let analytics = r#"query ($account: string!, $from: string!, $to: string!) {
+            viewer { accounts(filter: { accountTag: $account }) {
+              workersInvocationsAdaptive(limit: 1, filter: { datetime_geq: $from, datetime_leq: $to }) { sum { requests } }
+            } } }"#;
+        let mut logs = log_body(ENVS[0].script, now - Span::minutes(5), now, "");
+        logs["limit"] = json!(1);
+        [
+            (
+                "Account Analytics",
+                self.graphql(
+                    analytics,
+                    json!({"account":self.account,"from":(now - Span::minutes(5)).to_rfc3339(),"to":now.to_rfc3339()}),
+                )
+                .map(drop),
+            ),
+            (
+                "Workers Scripts",
+                self.deployments(ENVS[0].script).map(drop),
+            ),
+            (
+                "D1",
+                self.get(&format!("/accounts/{}/d1/database", self.account))
+                    .map(drop),
+            ),
+            ("Workers Observability", self.log_page(logs).map(drop)),
+        ]
+    }
+
     pub fn d1_queries(
         &self,
         env: usize,

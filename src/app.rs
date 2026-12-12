@@ -16,6 +16,15 @@ use crate::performance;
 
 pub const HISTORY: usize = 60;
 
+/// 0 all clear (90–100), 1 degraded (70–89), 2 trouble. Also `zaws-cli status`'s exit code.
+pub fn grade(score: u8) -> i32 {
+    match score {
+        90.. => 0,
+        70.. => 1,
+        _ => 2,
+    }
+}
+
 pub enum Msg {
     /// One probe's result: environment, check index, probe.
     Health(usize, usize, Probe),

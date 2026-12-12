@@ -7,6 +7,7 @@
 
 mod app;
 mod cf;
+mod cli;
 mod config;
 mod content;
 mod d1;
@@ -224,123 +225,18 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] => dashboard(),
-        ["watch"] => watch(false),
-        ["watch", "--notify"] => watch(true),
-        ["report"] => report(7),
+        ["watch"] => cli::watch(false),
+        ["watch", "--notify"] => cli::watch(true),
+        ["report"] => cli::report(7),
         ["report", "--days", n] => match n.parse() {
-            Ok(days @ 1..=90) => report(days),
-            _ => usage(),
+            Ok(days @ 1..=90) => cli::report(days),
+            _ => cli::usage(),
         },
-        _ => usage(),
+        ["status"] => std::process::exit(cli::status(false)),
+        ["status", "--json"] => std::process::exit(cli::status(true)),
+        ["doctor"] => std::process::exit(cli::doctor()),
+        _ => cli::usage(),
     }
-}
-
-fn usage() -> Result<()> {
-    eprintln!("usage: zaws-cli [watch [--notify] | report [--days 1-90]]");
-    std::process::exit(2)
-}
-
-fn open_archive(app: &mut App) {
-    match history::path().and_then(|path| history::Store::open(&path)) {
-        Ok(store) => app.archive = Some(store),
-        Err(err) => app.archive_error = Some(format!("History unavailable: {err:#}")),
-    }
-}
-
-/// Markdown for both environments over the past `days`, from the local history only.
-fn report(days: i64) -> Result<()> {
-    let store = history::Store::open(&history::path()?)?;
-    let to = chrono::Utc::now();
-    let from = to - chrono::Duration::days(days);
-    println!("# zaws report: past {days} days\n");
-    for env in 0..ENVS.len() {
-        println!("{}", history::markdown(env, &store.summary(env, from, to)?));
-    }
-    Ok(())
-}
-
-/// The dashboard's probes and Cloudflare refresh without a screen: records history and alerts.
-fn watch(notify: bool) -> Result<()> {
-    let mut app = App::new();
-    open_archive(&mut app);
-    let (tx, rx) = mpsc::channel();
-    // Held so the probe and analytics threads keep their schedules. Logs load once, then stop.
-    let mut triggers = Vec::new();
-    for (i, env) in ENVS.iter().enumerate() {
-        let (go, wait) = mpsc::channel();
-        triggers.push(go);
-        spawn_health(
-            i,
-            tx.clone(),
-            wait,
-            Arc::new(AtomicU64::new(env.probe_every_secs)),
-        );
-    }
-    let (cloud_go, cloud_rx) = mpsc::channel();
-    triggers.push(cloud_go);
-    spawn_cloud(
-        tx,
-        cloud_rx,
-        mpsc::channel().1,
-        mpsc::channel().1,
-        mpsc::channel().1,
-    );
-    match &app.archive_error {
-        Some(why) => eprintln!("{why}"),
-        None => println!("Recording to {}", history::path()?.display()),
-    }
-    println!(
-        "Watching {}. Ctrl-C stops.",
-        ENVS.map(|e| e.name).join(" and ")
-    );
-    let mut shown_error = app.archive_error.clone();
-    for msg in rx {
-        if let Msg::Round(env, round) = &msg {
-            println!(
-                "{} {} {}/{} passed{}",
-                round.at.format("%m-%d %H:%M UTC"),
-                ENVS[*env].name,
-                round.checked as usize - round.failed.len(),
-                round.checked,
-                if round.failed.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", round.failed.join("; "))
-                }
-            );
-        }
-        app.update(msg);
-        if app.archive_error != shown_error {
-            shown_error = app.archive_error.clone();
-            eprintln!(
-                "{}",
-                shown_error.as_deref().unwrap_or("History saved again")
-            );
-        }
-        for alert in app.alerts.drain(..) {
-            println!("! {alert}");
-            if notify && !notify_mac(&alert) {
-                eprintln!("Could not send a notification (osascript)");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The text goes in as an argument, never into the script, so it cannot break out of it.
-fn notify_mac(text: &str) -> bool {
-    Command::new("osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "display notification (item 1 of argv) with title \"zaws\"",
-            "-e",
-            "end run",
-            text,
-        ])
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 fn dashboard() -> Result<()> {
@@ -361,7 +257,7 @@ fn dashboard() -> Result<()> {
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
 
     let mut app = App::new();
-    open_archive(&mut app);
+    cli::open_archive(&mut app);
     let started = Instant::now();
     ratatui::run(|terminal| -> Result<()> {
         while !app.quit {

@@ -13,6 +13,24 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
 
+## Ranking route performance
+
+Press `3` for Performance. The initial query covers the past hour for the selected environment. Use `t` for 15 minutes, one hour, 24 hours or since deployment. Press `e` to change environments and `r` to refresh. A failed refresh marks the previous results stale and keeps their original UTC window.
+
+| Key | Action |
+| --- | --- |
+| `s` or ← / → | Change the sort column. Narrow terminals keep the active column visible. |
+| `S` | Reverse the sort order. Missing values stay last. |
+| `j` / `k` | Select a route or request. PgUp/PgDn and `g`/`G` also work. |
+| `w` | Switch between routes and the 50 slowest recorded requests by wall time across the window. |
+| Enter or `i` | Inspect a slow request by ID. Escape returns to the list. |
+
+The tab uses [Workers Logs aggregates](https://developers.cloudflare.com/api/observability/telemetry/methods/query/) for HTTP invocations. Counts can be sampled. Routes retain the HTTP method and omit query strings. Numeric IDs, long hexadecimal IDs, Blog and portfolio slugs, media filenames and generated assets are grouped. An error is a failed Worker invocation or an HTTP response of 500 or higher.
+
+CPU totals and CPU and wall-time percentiles are in milliseconds. [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) rounds durations down to whole milliseconds, so a recorded zero is valid. A dash means unavailable. Cache hit rate uses only recognized OpenNext cache headers in the recorded responses.
+
+The table covers up to 2,000 triggers ranked by volume. For merged routes, the dashboard uses complete server-side timing distributions or requests percentiles for the combined paths. Each refresh allows one distribution batch and up to 12 combined queries, each covering up to 64 triggers. Incomplete groups show dashes and the panel flags partial results.
+
 ## Comparing deployments
 
 A ◆ on Traffic marks an hour with a deployment. Press `D` on Overview to compare the latest five deployed versions. Use `j`/`k` to select a version, `e` to switch environments, `r` to rerun the comparison and PgUp/PgDn to scroll. Enter opens logs filtered by the full [Worker version ID](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) for that rollout, up to the next deployment. Events without a version ID may be absent. Escape returns to the comparison and restores your previous log filters.
@@ -134,6 +152,6 @@ security add-generic-password -s zaws-cloudflare-cli -a cloudflare -w
 ## Test
 
 ```sh
-cargo test                      # renders both tabs with sample data at several sizes, checks the health score and keys
-cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment queries
+cargo test                      # renders all three tabs with sample data at several sizes, checks the health score and keys
+cargo test -- --ignored         # probes both sites and runs read-only Cloudflare deployment and performance queries
 ```

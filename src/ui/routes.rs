@@ -143,7 +143,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             let n = |i: usize| number(i, r.values[i]);
             vec![
                 Line::from(r.name.clone()).fg(SKY),
-                Line::from(format!("{} req · {} errors · {} hits", n(0), n(1), n(9))),
+                Line::from(format!(
+                    "{} req · {} errors · {} hits · {} CPU ms",
+                    n(0),
+                    n(1),
+                    n(9),
+                    n(2)
+                )),
                 Line::from(format!("CPU  p50/95/99  {} / {} / {}", n(3), n(4), n(5))),
                 Line::from(format!("Wall p50/95/99  {} / {} / {}", n(6), n(7), n(8))),
             ]

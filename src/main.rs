@@ -464,6 +464,22 @@ fn handle_key(
         }
         return;
     }
+    if code == KeyCode::Char('o') {
+        let message = match app.dashboard_url() {
+            Some(url)
+                if Command::new("open")
+                    .arg(&url)
+                    .status()
+                    .is_ok_and(|s| s.success()) =>
+            {
+                "Opened the Cloudflare dashboard".into()
+            }
+            Some(url) => format!("Could not open {url}"),
+            None => "Dashboard link needs Cloudflare data".into(),
+        };
+        app.notice = Some((message, app.tick));
+        return;
+    }
     if app.time_picker {
         match code {
             KeyCode::Esc => app.time_picker = false,
@@ -937,6 +953,40 @@ mod tests {
         assert!(app.deployment.is_none() && app.env == 1);
         press(&mut app, KeyCode::Char('D'));
         assert!(app.deployment.is_none());
+    }
+
+    #[test]
+    fn dashboard_links_follow_the_tab_and_environment() {
+        let mut app = App::new();
+        assert_eq!(app.dashboard_url(), None);
+        let mut cloud = cf::Cloud {
+            account: "acc".into(),
+            ..Default::default()
+        };
+        cloud.envs[1].d1 = Some(cf::D1 {
+            uuid: "db-1".into(),
+            ..Default::default()
+        });
+        app.update(Msg::Cloud(Box::new(cloud)));
+        let base = "https://dash.cloudflare.com/acc";
+        assert_eq!(
+            app.dashboard_url().unwrap(),
+            format!("{base}/workers/services/view/zawdam-portfolio/production")
+        );
+        app.tab = Tab::Logs;
+        assert!(
+            app.dashboard_url()
+                .unwrap()
+                .ends_with("/workers-and-pages/observability/")
+        );
+        app.tab = Tab::D1;
+        // Production has no D1 data yet: no link rather than a broken one.
+        assert_eq!(app.dashboard_url(), None);
+        app.env = 1;
+        assert_eq!(
+            app.dashboard_url().unwrap(),
+            format!("{base}/workers/d1/databases/db-1")
+        );
     }
 
     #[test]

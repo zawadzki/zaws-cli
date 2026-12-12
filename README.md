@@ -162,6 +162,8 @@ zaws-cli doctor          # check credentials, token permissions, Access, MCP key
 
 `status` uses the dashboard's health score and does not record history.
 
+In the dashboard, `o` opens the matching Cloudflare dashboard page in your browser. Overview and History open the Worker, Logs and Performance open Workers Observability, and D1 opens the selected database. The link needs one successful Cloudflare refresh.
+
 | Exit code | `status` | `doctor` |
 | --- | --- | --- |
 | 0 | All clear (score 90–100) | Every check passed or is optional and unset |

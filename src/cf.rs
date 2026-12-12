@@ -29,6 +29,7 @@ pub struct Deploy {
 
 #[derive(Clone, Default)]
 pub struct D1 {
+    pub uuid: String,
     pub size_bytes: f64,
     /// When a publish last cleared the page cache (the `_N_T_/layout` tag).
     pub cleared: Option<DateTime<Utc>>,
@@ -131,6 +132,8 @@ impl EnvStats {
 
 #[derive(Clone, Default)]
 pub struct Cloud {
+    /// For dashboard links.
+    pub account: String,
     pub envs: [EnvStats; 2],
     pub month: Month,
     /// Parts that failed on the latest refresh. One failing call does not hide the rest.
@@ -274,6 +277,7 @@ impl Client {
         cloud.d1_ok = ok(self.d1(&mut cloud));
         cloud.month_ok = ok(self.month(&mut cloud));
         cloud.problems = problems;
+        cloud.account = self.account.clone();
         cloud
     }
 
@@ -379,6 +383,7 @@ impl Client {
                 )?;
                 let row = &result[0]["results"][0];
                 cloud.envs[i].d1 = Some(D1 {
+                    uuid: uuid.into(),
                     size_bytes: db["file_size"].as_f64().unwrap_or(0.0),
                     cleared: row["cleared"]
                         .as_i64()
@@ -862,6 +867,7 @@ mod tests {
         let at = |m: i64| DateTime::from_timestamp(m * 60, 0).unwrap();
         EnvStats {
             d1: Some(D1 {
+                uuid: String::new(),
                 size_bytes: 0.0,
                 cleared: cleared.map(at),
                 changed: Some(at(changed)),

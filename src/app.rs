@@ -553,6 +553,23 @@ impl App {
         });
     }
 
+    /// The Cloudflare dashboard page for what this tab shows.
+    pub fn dashboard_url(&self) -> Option<String> {
+        let cloud = self.cloud.as_ref().filter(|c| !c.account.is_empty())?;
+        let base = format!("https://dash.cloudflare.com/{}", cloud.account);
+        let script = ENVS[self.env].script;
+        Some(match self.tab {
+            Tab::Logs | Tab::Performance => format!("{base}/workers-and-pages/observability/"),
+            Tab::D1 => {
+                let uuid = &cloud.envs[self.env].d1.as_ref()?.uuid;
+                format!("{base}/workers/d1/databases/{uuid}")
+            }
+            Tab::Overview | Tab::History => {
+                format!("{base}/workers/services/view/{script}/production")
+            }
+        })
+    }
+
     pub fn open_d1(&mut self) {
         self.leave_logs();
         self.deployment = None;

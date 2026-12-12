@@ -1856,6 +1856,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         muted("  Uptime counts observed time only; gaps are listed separately.").into(),
         muted("  zaws-cli watch --notify records headless and alerts on macOS.").into(),
         muted("  zaws-cli status [--json] / doctor: one-shot health / setup checks.").into(),
+        key("o", "Open this tab's page in the Cloudflare dashboard"),
         key("e", "Production / staging"),
         key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
         muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
@@ -2050,6 +2051,7 @@ mod tests {
                 version: "0cac24b9".into(),
             }],
             d1: Some(D1 {
+                uuid: String::new(),
                 size_bytes: 3.2e6,
                 cleared: Some(Utc::now() - chrono::Duration::minutes(30)),
                 changed: Some(Utc::now() - chrono::Duration::minutes(30)),
@@ -2060,6 +2062,7 @@ mod tests {
         stats.errors = 4.0;
         stats.requests_today = 980.0;
         app.update(Msg::Cloud(Box::new(Cloud {
+            account: String::new(),
             envs: [stats, EnvStats::default()],
             month: crate::cf::Month {
                 observed_at: Some(Utc::now()),

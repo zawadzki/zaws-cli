@@ -252,6 +252,17 @@ fn handle_key(
         return;
     }
     match code {
+        KeyCode::Esc if app.request.is_some() => app.close_request(),
+        KeyCode::Char('i' | 'f' | 'p' | '/' | 'n' | 'N') if app.request.is_some() => {}
+        KeyCode::Char('i') if app.tab == Tab::Logs => app.inspect_request(),
+        KeyCode::Char('c') if app.tab == Tab::Logs => {
+            let message = match app.selected_request_id() {
+                Some(id) if copy(id) => "Copied request ID",
+                Some(_) => "Could not reach the clipboard (pbcopy)",
+                None => "No request ID",
+            };
+            app.notice = Some((message.into(), app.tick));
+        }
         KeyCode::Char('/') if app.tab == Tab::Logs => app.search_input = Some(String::new()),
         KeyCode::Char('n' | 'N') if app.tab == Tab::Logs => {
             app.next_match(code == KeyCode::Char('N'))
@@ -266,15 +277,20 @@ fn handle_key(
             app.help_scroll = 0;
         }
         KeyCode::Tab | KeyCode::BackTab => {
+            app.close_request();
             app.tab = if app.tab == Tab::Overview {
                 Tab::Logs
             } else {
                 Tab::Overview
             }
         }
-        KeyCode::Char('1') => app.tab = Tab::Overview,
+        KeyCode::Char('1') => {
+            app.close_request();
+            app.tab = Tab::Overview;
+        }
         KeyCode::Char('2') => app.tab = Tab::Logs,
         KeyCode::Char('e') => {
+            app.close_request();
             app.env = (app.env + 1) % ENVS.len();
             app.log_table.select(Some(0));
         }
@@ -359,6 +375,54 @@ mod tests {
         assert_eq!(app.search, "timeout");
         press(&mut app, KeyCode::Esc);
         assert!(app.search.is_empty() && !app.confirm_quit && !app.quit);
+    }
+
+    #[test]
+    fn request_context_survives_refresh_and_stays_in_one_environment() {
+        use serde_json::json;
+        let mut app = App::new();
+        app.tab = Tab::Logs;
+        let event = |id: &str, level: &str, message: &str| {
+            cf::LogEvent::from(&json!({
+                "$metadata":{"level":level,"requestId":id,"message":message}
+            }))
+        };
+        let mut events = vec![
+            event("a", "error", "at run"),
+            event("b", "error", "failed"),
+            event("a", "error", "failed"),
+            event("a", "info", "start"),
+        ];
+        app.update(Msg::Logs(0, Ok(events.clone())));
+        app.update(Msg::Logs(1, Ok(vec![event("a", "info", "staging")])));
+        app.errors_only = true;
+        app.set_search("failed".into());
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(
+            app.visible_logs()
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>(),
+            ["start", "failed", "at run"]
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(app.full_event.as_ref().unwrap().contains("start"));
+        press(&mut app, KeyCode::Esc);
+        app.update(Msg::Logs(0, Err("offline".into())));
+        assert_eq!(app.selected_request_id(), Some("a"));
+        events.insert(0, event("c", "error", "failed"));
+        app.update(Msg::Logs(0, Ok(events)));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.log_table.selected(), Some(2));
+        assert_eq!(app.selected_request_id(), Some("a"));
+        press(&mut app, KeyCode::Char('i'));
+        app.update(Msg::Logs(0, Ok(vec![event("", "error", "failed")])));
+        assert!(app.visible_logs().is_empty());
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('i'));
+        assert!(app.request.is_none());
+        assert_eq!(app.log_table.selected(), Some(0));
     }
 
     #[test]

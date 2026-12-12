@@ -260,8 +260,13 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs if app.full_event.is_some() => {
             &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")]
         }
+        Tab::Logs if app.request.is_some() => {
+            &[("esc", "back"), ("c", "copy ID"), ("enter", "JSON")]
+        }
         Tab::Logs => &[
             ("/", "search"),
+            ("i", "request"),
+            ("c", "ID"),
             ("y", "copy"),
             ("f", "errors only"),
             ("p", "probes"),
@@ -978,7 +983,7 @@ fn log_span(app: &App) -> String {
         Some(events) if events.len() >= LOG_LIMIT => {
             let since = events.last().map(log_time).unwrap_or_default();
             format!(
-                "newest {} · since {}",
+                "newest {} · since {} · possibly truncated",
                 events.len(),
                 &since[..since.len().min(5)]
             )
@@ -1075,7 +1080,15 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.full_event.is_some() {
         return draw_full_event(frame, app, area);
     }
-    let area = if app.search.is_empty() {
+    let area = if let Some(view) = &app.request {
+        let [status, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(
+            Line::from(format!(" Request {} · oldest first", view.id)).fg(MAUVE),
+            status,
+        );
+        rest
+    } else if app.search.is_empty() {
         area
     } else {
         let [status, rest] =
@@ -1092,7 +1105,9 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         "all levels"
     };
-    let filter = if app.hide_probes {
+    let filter = if app.request.is_some() {
+        "all request events".to_owned()
+    } else if app.hide_probes {
         format!("{filter} · our probes hidden")
     } else {
         format!("{filter} · with our probes")
@@ -1115,6 +1130,9 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
                 .clone()
                 .unwrap_or_else(|| "Loading logs…".into()),
         )),
+        (Some(_), _) if count == 0 && app.request.is_some() => {
+            Some(muted("Request no longer in sample."))
+        }
         (Some(_), _) if count == 0 => Some(Span::styled("No events.", Style::new().fg(GREEN))),
         _ => None,
     };
@@ -1153,7 +1171,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         [
             Constraint::Length(8),
             Constraint::Length(5),
-            Constraint::Length(28),
+            Constraint::Length((area.width / 4).min(28)),
             Constraint::Fill(1),
         ],
     )
@@ -1221,6 +1239,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             "enter",
             "Logs: the selected event alone, borderless (esc back)",
         ),
+        key("i / c", "Inspect all loaded events for a request / copy its ID"),
         key("y", "Logs: copy the selected event's JSON"),
         key("q", "Quit (esc asks first)"),
         Line::from(""),

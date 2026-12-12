@@ -40,6 +40,11 @@ pub struct Check {
     pub total: u32,
 }
 
+pub struct RequestView {
+    pub id: String,
+    origin: serde_json::Value,
+}
+
 pub struct App {
     pub tab: Tab,
     pub env: usize,
@@ -62,6 +67,7 @@ pub struct App {
     pub errors_only: bool,
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
+    pub request: Option<RequestView>,
     pub search: String,
     pub search_input: Option<String>,
     pub log_table: TableState,
@@ -105,6 +111,7 @@ impl App {
             logs_error: [None, None],
             errors_only: false,
             hide_probes: true,
+            request: None,
             search: String::new(),
             search_input: None,
             log_table: TableState::new().with_selected(Some(0)),
@@ -187,8 +194,7 @@ impl App {
                 self.logs[env] = Some(events);
                 self.logs_error[env] = None;
                 if let Some(raw) = selected {
-                    let row = self.visible_logs().iter().position(|e| e.raw == raw);
-                    self.log_table.select(Some(row.unwrap_or(0)));
+                    self.restore_selection(&raw);
                 }
             }
             Msg::Logs(env, Err(err)) => self.logs_error[env] = Some(err),
@@ -200,6 +206,36 @@ impl App {
 
     pub fn env_name(&self) -> &'static str {
         ENVS[self.env].name
+    }
+
+    fn restore_selection(&mut self, raw: &serde_json::Value) {
+        let row = self.visible_logs().iter().position(|e| &e.raw == raw);
+        self.log_table.select(Some(row.unwrap_or(0)));
+    }
+
+    pub fn selected_request_id(&self) -> Option<&str> {
+        request_id(self.selected_event()?)
+    }
+
+    pub fn inspect_request(&mut self) {
+        let Some(event) = self.selected_event() else {
+            return;
+        };
+        let Some(id) = request_id(event) else {
+            self.notice = Some(("No request ID".into(), self.tick));
+            return;
+        };
+        self.request = Some(RequestView {
+            id: id.into(),
+            origin: event.raw.clone(),
+        });
+        self.log_table.select(Some(0));
+    }
+
+    pub fn close_request(&mut self) {
+        if let Some(view) = self.request.take() {
+            self.restore_selection(&view.origin);
+        }
     }
 
     pub fn set_search(&mut self, query: String) {
@@ -223,22 +259,27 @@ impl App {
     pub fn visible_logs(&self) -> Vec<&LogEvent> {
         match &self.logs[self.env] {
             Some(events) => {
+                if let Some(view) = &self.request {
+                    // The sample arrives newest first. Include every level and stack frame.
+                    return events
+                        .iter()
+                        .rev()
+                        .filter(|e| request_id(e) == Some(view.id.as_str()))
+                        .collect();
+                }
                 let query = self.search.to_lowercase();
                 // Only the request event carries the user agent; its log lines share the request ID.
                 let probes: HashSet<&str> = events
                     .iter()
                     .filter(|e| is_probe(e))
-                    .filter_map(|e| e.raw["$metadata"]["requestId"].as_str())
+                    .filter_map(request_id)
                     .collect();
                 events
                     .iter()
                     .filter(|e| !self.errors_only || is_error(e))
                     .filter(|e| {
                         !self.hide_probes
-                            || !(is_probe(e)
-                                || e.raw["$metadata"]["requestId"]
-                                    .as_str()
-                                    .is_some_and(|id| probes.contains(id)))
+                            || !(is_probe(e) || request_id(e).is_some_and(|id| probes.contains(id)))
                     })
                     .filter(|e| query.is_empty() || matches_search(e, &query))
                     .collect()
@@ -340,6 +381,12 @@ impl App {
         }
         (score.clamp(0, 100) as u8, reasons)
     }
+}
+
+fn request_id(event: &LogEvent) -> Option<&str> {
+    event.raw["$metadata"]["requestId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
 }
 
 fn matches_search(event: &LogEvent, query: &str) -> bool {

@@ -62,6 +62,7 @@ pub struct RequestView {
 
 pub struct DeploymentView {
     pub selected: Deploy,
+    pub scroll: u16,
     pub windows: Result<Windows, &'static str>,
     pub generation: u64,
     pub pending: bool,
@@ -242,9 +243,23 @@ impl App {
                     self.cloud_at = Some(Utc::now());
                 }
                 self.cloud = Some(new);
-                if self.deployment.is_some() && self.deployment_index().is_none() {
-                    self.deployment = None;
-                    self.notice = Some(("Deployment left the latest five".into(), self.tick));
+                if let Some(view) = &self.deployment {
+                    if let Some(index) = self.deployment_index() {
+                        // A late rollout can invalidate a previously complete window.
+                        // Leave a valid snapshot fixed until the user asks for a refresh.
+                        let bounds = Windows::new(self.deployments(), index, Utc::now());
+                        if let Ok(old) = view.windows
+                            && (bounds.is_err()
+                                || bounds.is_ok_and(|new| {
+                                    new.before.0 > old.before.0 || new.after.1 < old.after.1
+                                }))
+                        {
+                            self.select_deployment(index);
+                        }
+                    } else {
+                        self.deployment = None;
+                        self.notice = Some(("Deployment left the latest five".into(), self.tick));
+                    }
                 }
             }
             Msg::Comparison(generation, report) => {
@@ -405,6 +420,7 @@ impl App {
         self.generation += 1;
         self.deployment = Some(DeploymentView {
             selected,
+            scroll: 0,
             windows,
             generation: self.generation,
             pending: windows.is_ok(),
@@ -829,6 +845,31 @@ pub fn is_error(event: &LogEvent) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn late_deployment_invalidates_overlapping_comparison() {
+        let now = Utc::now();
+        let deploy = |minutes| Deploy {
+            when: now - chrono::Duration::minutes(minutes),
+            version: format!("v{minutes}"),
+            ..Default::default()
+        };
+        let mut cloud = Cloud::default();
+        cloud.envs[0].deployments_ok = true;
+        cloud.envs[0].deployments = vec![deploy(120), deploy(240)];
+        let mut app = App::new();
+        app.update(Msg::Cloud(Box::new(cloud.clone())));
+        app.select_deployment(0);
+        let old = app.deployment.as_ref().unwrap().generation;
+        cloud.envs[0].deployments.insert(0, deploy(110));
+        app.update(Msg::Cloud(Box::new(cloud)));
+        assert_eq!(app.deployment_index(), Some(1));
+        app.update(Msg::Comparison(old, Err("obsolete".into())));
+        let view = app.deployment.unwrap();
+        assert!(view.pending && view.report.is_none());
+        let w = view.windows.unwrap();
+        assert_eq!((w.after.1 - w.after.0).num_minutes(), 9);
+    }
 
     #[test]
     fn only_observed_current_month_usage_affects_health() {

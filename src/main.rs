@@ -270,6 +270,9 @@ fn handle_key(
         KeyCode::Esc if app.tab == Tab::Logs && !app.search.is_empty() => {
             app.set_search(String::new())
         }
+        KeyCode::Esc if app.group.is_some() => app.leave_logs(),
+        KeyCode::Char('f' | 'p') if app.group.is_some() => {}
+        KeyCode::Enter if app.tab == Tab::Overview => app.open_group(),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => app.confirm_quit = true,
         KeyCode::Char('?') => {
@@ -277,23 +280,15 @@ fn handle_key(
             app.help_scroll = 0;
         }
         KeyCode::Tab | KeyCode::BackTab => {
-            app.close_request();
-            app.tab = if app.tab == Tab::Overview {
-                Tab::Logs
+            if app.tab == Tab::Overview {
+                app.tab = Tab::Logs;
             } else {
-                Tab::Overview
+                app.leave_logs();
             }
         }
-        KeyCode::Char('1') => {
-            app.close_request();
-            app.tab = Tab::Overview;
-        }
+        KeyCode::Char('1') => app.leave_logs(),
         KeyCode::Char('2') => app.tab = Tab::Logs,
-        KeyCode::Char('e') => {
-            app.close_request();
-            app.env = (app.env + 1) % ENVS.len();
-            app.log_table.select(Some(0));
-        }
+        KeyCode::Char('e') => app.switch_environment(),
         KeyCode::Char('f') => {
             app.errors_only = !app.errors_only;
             app.log_table.select(Some(0));
@@ -324,7 +319,7 @@ fn handle_key(
         KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
         KeyCode::PageDown => app.move_selection(10),
         KeyCode::PageUp => app.move_selection(-10),
-        KeyCode::Char('g') | KeyCode::Home => app.log_table.select(Some(0)),
+        KeyCode::Char('g') | KeyCode::Home => app.move_selection(isize::MIN),
         KeyCode::Char('G') | KeyCode::End => app.move_selection(isize::MAX / 2),
         _ => {}
     }
@@ -423,6 +418,56 @@ mod tests {
         press(&mut app, KeyCode::Char('i'));
         assert!(app.request.is_none());
         assert_eq!(app.log_table.selected(), Some(0));
+    }
+
+    #[test]
+    fn overview_groups_restore_filters_and_selection_after_reordering() {
+        use serde_json::json;
+        let mut app = App::new();
+        let event = |message: &str, id: &str| {
+            cf::LogEvent::from(&json!({
+                "$metadata":{"level":"error","requestId":id,"message":message}
+            }))
+        };
+        let mut probe = event(" second ", "probe");
+        probe.raw["$workers"]["event"]["request"]["headers"]["user-agent"] =
+            json!(config::PROBE_USER_AGENT);
+        let mut events = vec![
+            event("first", "1"),
+            event("first", "2"),
+            event("first", "3"),
+            event("second\ncontext", "4"),
+            probe,
+            event("at run", "4"),
+        ];
+        app.update(Msg::Logs(0, Ok(events.clone())));
+        app.errors_only = true;
+        app.set_search("first".into());
+        app.log_table.select(Some(1));
+        assert_eq!(app.error_groups().len(), 2);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.tab == Tab::Logs);
+        assert_eq!(app.visible_logs().len(), app.error_groups()[1].count);
+        assert_eq!(app.visible_logs().len(), 2);
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.visible_logs().len(), 2);
+        press(&mut app, KeyCode::Esc);
+        events.insert(0, event("second", "5"));
+        events.insert(0, event("second", "6"));
+        events.insert(0, event("first", "7"));
+        events.insert(0, event("second", "8"));
+        app.update(Msg::Logs(0, Ok(events)));
+        assert_eq!(app.selected_request_id(), Some("4"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.tab == Tab::Overview && app.hide_probes && app.errors_only);
+        assert_eq!(app.group_index(&app.error_groups()), 0);
+        assert_eq!(app.search, "first");
+        assert_eq!(app.selected_request_id(), Some("2"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.request.is_none() && app.group.is_none() && app.visible_logs().is_empty());
     }
 
     #[test]

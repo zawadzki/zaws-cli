@@ -1,6 +1,6 @@
 //! Everything the screen shows, updated from the background workers' messages.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use ratatui::widgets::TableState;
@@ -40,6 +40,18 @@ pub struct Check {
     pub total: u32,
 }
 
+pub struct ErrorGroup<'a> {
+    pub message: &'a str,
+    pub latest: &'a LogEvent,
+    pub count: usize,
+}
+
+pub struct GroupView {
+    pub message: String,
+    search: String,
+    origin: Option<serde_json::Value>,
+}
+
 pub struct RequestView {
     pub id: String,
     origin: serde_json::Value,
@@ -67,6 +79,8 @@ pub struct App {
     pub errors_only: bool,
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
+    selected_group: Option<String>,
+    pub group: Option<GroupView>,
     pub request: Option<RequestView>,
     pub search: String,
     pub search_input: Option<String>,
@@ -111,6 +125,8 @@ impl App {
             logs_error: [None, None],
             errors_only: false,
             hide_probes: true,
+            selected_group: None,
+            group: None,
             request: None,
             search: String::new(),
             search_input: None,
@@ -193,6 +209,9 @@ impl App {
                     .flatten();
                 self.logs[env] = Some(events);
                 self.logs_error[env] = None;
+                if env == self.env {
+                    self.sync_group_selection();
+                }
                 if let Some(raw) = selected {
                     self.restore_selection(&raw);
                 }
@@ -206,6 +225,78 @@ impl App {
 
     pub fn env_name(&self) -> &'static str {
         ENVS[self.env].name
+    }
+
+    pub fn error_groups(&self) -> Vec<ErrorGroup<'_>> {
+        let mut groups: Vec<ErrorGroup> = Vec::new();
+        let mut indices = HashMap::new();
+        for event in self.logs[self.env].iter().flatten() {
+            if let Some(message) = error_message(event) {
+                let index = *indices.entry(message).or_insert_with(|| {
+                    groups.push(ErrorGroup {
+                        message,
+                        latest: event,
+                        count: 0,
+                    });
+                    groups.len() - 1
+                });
+                groups[index].count += 1;
+            }
+        }
+        groups.sort_by_key(|g| std::cmp::Reverse(g.count));
+        groups
+    }
+
+    pub fn group_index(&self, groups: &[ErrorGroup]) -> usize {
+        groups
+            .iter()
+            .position(|g| Some(g.message) == self.selected_group.as_deref())
+            .unwrap_or(0)
+    }
+
+    fn sync_group_selection(&mut self) {
+        let groups = self.error_groups();
+        self.selected_group = groups
+            .get(self.group_index(&groups))
+            .map(|g| g.message.to_owned());
+    }
+
+    pub fn switch_environment(&mut self) {
+        let tab = self.tab;
+        self.leave_logs();
+        self.tab = tab;
+        self.env = (self.env + 1) % ENVS.len();
+        self.selected_group = None;
+        self.sync_group_selection();
+        self.log_table.select(Some(0));
+    }
+
+    pub fn open_group(&mut self) {
+        let groups = self.error_groups();
+        let Some(group) = groups.get(self.group_index(&groups)) else {
+            return;
+        };
+        let message = group.message.to_owned();
+        self.selected_group = Some(message.clone());
+        self.group = Some(GroupView {
+            message,
+            origin: self.selected_event().map(|event| event.raw.clone()),
+            search: std::mem::take(&mut self.search),
+        });
+        self.log_table.select(Some(0));
+        self.tab = Tab::Logs;
+    }
+
+    pub fn leave_logs(&mut self) {
+        self.close_request();
+        if let Some(view) = self.group.take() {
+            self.search = view.search;
+            self.log_table.select(Some(0));
+            if let Some(raw) = view.origin {
+                self.restore_selection(&raw);
+            }
+        }
+        self.tab = Tab::Overview;
     }
 
     fn restore_selection(&mut self, raw: &serde_json::Value) {
@@ -268,6 +359,14 @@ impl App {
                         .collect();
                 }
                 let query = self.search.to_lowercase();
+                // Overview counts all errors, including those from our probes.
+                if let Some(view) = &self.group {
+                    return events
+                        .iter()
+                        .filter(|e| error_message(e) == Some(view.message.as_str()))
+                        .filter(|e| query.is_empty() || matches_search(e, &query))
+                        .collect();
+                }
                 // Only the request event carries the user agent; its log lines share the request ID.
                 let probes: HashSet<&str> = events
                     .iter()
@@ -300,6 +399,15 @@ impl App {
     }
 
     pub fn move_selection(&mut self, by: isize) {
+        if self.tab == Tab::Overview {
+            let groups = self.error_groups();
+            let index = self
+                .group_index(&groups)
+                .saturating_add_signed(by)
+                .min(groups.len().saturating_sub(1));
+            self.selected_group = groups.get(index).map(|g| g.message.to_owned());
+            return;
+        }
         let count = self.visible_logs().len();
         if count == 0 {
             return;
@@ -381,6 +489,12 @@ impl App {
         }
         (score.clamp(0, 100) as u8, reasons)
     }
+}
+
+// Stack frames remain visible in the request inspector but do not form error groups.
+fn error_message(event: &LogEvent) -> Option<&str> {
+    let message = event.message.lines().next()?.trim();
+    (is_error(event) && !message.is_empty() && !message.starts_with("at ")).then_some(message)
 }
 
 fn request_id(event: &LogEvent) -> Option<&str> {

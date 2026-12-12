@@ -10,7 +10,7 @@ use ratatui::widgets::{
     SparklineBar, Table, Wrap,
 };
 
-use crate::app::{App, Tab, is_error};
+use crate::app::{App, Tab};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
     CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS,
@@ -253,6 +253,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("e", "env"),
             ("r", "refresh"),
             ("p", &probe),
+            ("enter", "errors"),
             ("tab", "logs"),
             ("?", "help"),
             ("q", "quit"),
@@ -263,6 +264,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs if app.request.is_some() => {
             &[("esc", "back"), ("c", "copy ID"), ("enter", "JSON")]
         }
+        Tab::Logs if app.group.is_some() => &[("esc", "back"), ("i", "request"), ("/", "search")],
         Tab::Logs => &[
             ("/", "search"),
             ("i", "request"),
@@ -996,12 +998,12 @@ fn log_span(app: &App) -> String {
 fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
     let error = &app.logs_error[app.env];
     let note = match (error, &app.logs[app.env]) {
-        (Some(err), Some(_)) => format!("{}, by message · ⚠ {err}", log_span(app)),
+        (Some(err), Some(_)) => format!("⚠ {err} · {}", log_span(app)),
         _ => format!("{}, by message", log_span(app)),
     };
     let inner = section(frame, area, "⚠", "Errors", &note);
-    let events = match (&app.logs[app.env], error) {
-        (Some(events), _) => events,
+    match (&app.logs[app.env], error) {
+        (Some(_), _) => {}
         (None, Some(err)) => {
             return frame.render_widget(
                 Paragraph::new(Span::styled(err.clone(), Style::new().fg(PEACH)))
@@ -1011,45 +1013,39 @@ fn draw_recent(frame: &mut Frame, app: &App, area: Rect) {
         }
         (None, None) => return no_data(frame, app, inner),
     };
-    // Newest first, so the first event of each group is its latest. Stack-trace lines arrive as
-    // events of their own ("at async …") and would crowd out the errors they belong to.
-    let mut groups: Vec<(&str, &str, String, usize)> = Vec::new();
-    for e in events.iter().filter(|e| is_error(e)) {
-        let message = e.message.lines().next().unwrap_or("").trim();
-        if message.is_empty() || message.starts_with("at ") {
-            continue;
-        }
-        match groups.iter_mut().find(|g| g.0 == message) {
-            Some(group) => group.3 += 1,
-            None => groups.push((
-                message,
-                &e.trigger,
-                log_time(e).chars().take(5).collect(),
-                1,
-            )),
-        }
-    }
+    let groups = app.error_groups();
     if groups.is_empty() {
         return frame.render_widget(
             Line::from(Span::styled("✓ none", Style::new().fg(GREEN))),
             inner,
         );
     }
-    groups.sort_by_key(|g| std::cmp::Reverse(g.3));
-    let most = groups[0].3 as f64;
+    let most = groups[0].count as f64;
+    let selected = app.group_index(&groups);
     let lines: Vec<Line> = groups
         .iter()
+        .enumerate()
+        .skip((selected + 1).saturating_sub(inner.height as usize))
         .take(inner.height as usize)
-        .map(|(message, trigger, time, count)| {
-            // The time is the group's latest occurrence.
-            let mut spans = vec![muted(format!("{time}  "))];
-            spans.extend(mini_bar(*count as f64 / most, 5, RED));
+        .map(|(index, group)| {
+            let time: String = log_time(group.latest).chars().take(5).collect();
+            let marker = if index == selected { "›" } else { " " };
+            let mut spans = vec![
+                Span::styled(marker, Style::new().fg(MAUVE)),
+                muted(format!("{time}  ")),
+            ];
+            spans.extend(mini_bar(group.count as f64 / most, 5, RED));
             spans.extend([
-                Span::styled(format!("{count:>5}  "), Style::new().fg(TEXT)),
-                Span::styled(format!("{message}  "), Style::new().fg(TEXT)),
-                muted(trigger.to_string()),
+                Span::styled(format!("{:>5}  ", group.count), Style::new().fg(TEXT)),
+                Span::styled(format!("{}  ", group.message), Style::new().fg(TEXT)),
+                muted(group.latest.trigger.clone()),
             ]);
-            Line::from(spans)
+            let line = Line::from(spans);
+            if index == selected {
+                line.bg(SURFACE)
+            } else {
+                line
+            }
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
@@ -1080,24 +1076,20 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.full_event.is_some() {
         return draw_full_event(frame, app, area);
     }
-    let area = if let Some(view) = &app.request {
-        let [status, rest] =
+    let status = match (&app.request, &app.group, app.search.as_str()) {
+        (Some(view), _, _) => Some(format!(" Request {} · oldest first", view.id)),
+        (_, Some(group), "") => Some(format!(" Error group · {}", group.message)),
+        (_, Some(group), query) => Some(format!(" /{query} · Error group · {}", group.message)),
+        (_, _, "") => None,
+        (_, _, query) => Some(format!(" /{query} · n/N next/previous · Esc clear")),
+    };
+    let area = if let Some(text) = status {
+        let [line, rest] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        frame.render_widget(
-            Line::from(format!(" Request {} · oldest first", view.id)).fg(MAUVE),
-            status,
-        );
+        frame.render_widget(Line::from(text).fg(MAUVE), line);
         rest
-    } else if app.search.is_empty() {
-        area
     } else {
-        let [status, rest] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        frame.render_widget(
-            Line::from(format!(" /{} · n/N next/previous · Esc clear", app.search)).fg(MAUVE),
-            status,
-        );
-        rest
+        area
     };
     let [list, detail] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(area);
     let filter = if app.errors_only {
@@ -1107,6 +1099,8 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let filter = if app.request.is_some() {
         "all request events".to_owned()
+    } else if app.group.is_some() {
+        "matching errors · with probes".to_owned()
     } else if app.hide_probes {
         format!("{filter} · our probes hidden")
     } else {
@@ -1220,6 +1214,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         lines.push(Line::from(""));
     }
     lines.extend([
+        key("j/k, Enter", "Overview: select an error group and open its logs"),
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
         key("r", "Refresh everything now"),
@@ -1484,6 +1479,34 @@ mod tests {
             "6.4 MB / 5 GB",
         ] {
             assert!(screen.contains(text), "missing {text}");
+        }
+    }
+
+    #[test]
+    fn investigations_fit_narrow_and_wide_terminals() {
+        for (width, height) in [(52, 16), (140, 45)] {
+            let mut app = App::new();
+            app.tab = Tab::Logs;
+            app.update(Msg::NoCloud("No token".into()));
+            app.set_search("failed".into());
+            assert!(render_at(&mut app, width, height).contains("No token"));
+            app.update(Msg::Logs(
+                0,
+                Ok(vec![LogEvent::from(&json!({
+                    "$metadata":{"requestId":"req1","level":"error","message":"failed"}
+                }))]),
+            ));
+            app.open_group();
+            let screen = render_at(&mut app, width, height);
+            assert!(screen.contains("Error group · failed") && screen.contains("1/1"));
+            app.inspect_request();
+            app.update(Msg::Logs(0, Err("offline".into())));
+            let screen = render_at(&mut app, width, height);
+            assert!(
+                screen.contains("Request req1")
+                    && screen.contains("offline")
+                    && screen.contains("failed")
+            );
         }
     }
 

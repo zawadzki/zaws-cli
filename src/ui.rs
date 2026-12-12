@@ -863,7 +863,13 @@ fn no_data(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rect) {
-    let inner = section(frame, area, "↯", "Traffic", "requests per hour · 24 h");
+    let inner = section(
+        frame,
+        area,
+        "↯",
+        "Traffic",
+        "requests per hour · 24 h · ◆ deploy",
+    );
     let Some(stats) = stats else {
         return no_data(frame, app, inner);
     };
@@ -902,6 +908,20 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
             *slot,
         );
     }
+    if let Some(start) = stats.chart_start {
+        for deployment in &stats.deployments {
+            if deployment.when < start {
+                continue;
+            }
+            let hour = (deployment.when - start).num_hours() as usize;
+            if let Some(slot) = slots.get(hour).filter(|s| s.width > 0) {
+                frame.render_widget(
+                    Line::from("◆").fg(PEACH).centered(),
+                    Rect { height: 1, ..*slot },
+                );
+            }
+        }
+    }
     let marks = Layout::horizontal([Constraint::Fill(1); 3]).split(Rect {
         y: axis.y,
         height: 1,
@@ -935,8 +955,10 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
             (0, 0.0),
             |best, (i, &(r, _))| if r > best.1 { (i, r) } else { best },
         );
-    let peak_hour =
-        (chrono::Local::now() - chrono::Duration::hours(23 - peak_at as i64)).format("%H:00");
+    let peak_hour = (stats.chart_start.unwrap_or_else(Utc::now)
+        + chrono::Duration::hours(peak_at as i64))
+    .with_timezone(&chrono::Local)
+    .format("%H:00");
     frame.render_widget(
         Line::from(vec![
             Span::styled(short(stats.requests), Style::new().fg(TEXT).bold()),
@@ -964,7 +986,7 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
             "cache cleared {} · content {} · deploy {}",
             when(d1.cleared),
             when(d1.changed),
-            when(stats.deploy.as_ref().and_then(|d| d.when)),
+            when(stats.deployments.first().map(|d| d.when)),
         )),
         (None, None) => muted(""),
     };
@@ -1015,14 +1037,10 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
         stats.cpu_p99_ms / CPU_P99_SCALE_MS,
         format!("{:.1} ms", stats.cpu_p99_ms),
     );
-    let deploys_ok = app.cloud.as_ref().is_some_and(|c| c.deploys_ok);
-    let deploy = match &stats.deploy {
-        _ if !deploys_ok => vec![Span::styled("unavailable", Style::new().fg(PEACH))],
+    let deploy = match stats.deployments.first() {
+        None if !stats.deployments_ok => vec![Span::styled("unavailable", Style::new().fg(PEACH))],
         Some(d) => vec![
-            Span::styled(
-                d.when.map(ago).unwrap_or_else(|| "?".into()),
-                Style::new().fg(TEXT),
-            ),
+            Span::styled(ago(d.when), Style::new().fg(TEXT)),
             muted(format!(
                 " · {} · ",
                 if d.source.is_empty() {
@@ -1031,7 +1049,17 @@ fn draw_worker(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Rec
                     &d.source
                 }
             )),
-            Span::styled(d.version.clone(), Style::new().fg(LAVENDER)),
+            Span::styled(
+                d.version.chars().take(8).collect::<String>(),
+                Style::new().fg(LAVENDER),
+            ),
+            muted(if !stats.deployments_ok {
+                " · stale"
+            } else if d.split {
+                " · split"
+            } else {
+                ""
+            }),
         ],
         None => vec![muted("none found")],
     };
@@ -1733,11 +1761,14 @@ mod tests {
                 .collect(),
             cpu_p50_ms: 2.4,
             cpu_p99_ms: 7.9,
-            deploy: Some(Deploy {
-                when: Some(Utc::now() - chrono::Duration::minutes(42)),
+            chart_start: Some(Utc::now() - chrono::Duration::hours(23)),
+            deployments_ok: true,
+            deployments: vec![Deploy {
+                when: Utc::now() - chrono::Duration::minutes(42),
+                split: false,
                 source: "wrangler".into(),
                 version: "0cac24b9".into(),
-            }),
+            }],
             d1: Some(D1 {
                 size_bytes: 3.2e6,
                 cleared: Some(Utc::now() - chrono::Duration::minutes(30)),
@@ -1760,7 +1791,6 @@ mod tests {
             },
             problems: vec![],
             traffic_ok: true,
-            deploys_ok: true,
             d1_ok: true,
             month_ok: true,
         })));
@@ -1914,12 +1944,8 @@ mod tests {
             app.run_history('d');
             let query = app.pending.take().unwrap();
             assert_eq!(
-                Some(query.from),
-                app.cloud.as_ref().unwrap().envs[0]
-                    .deploy
-                    .as_ref()
-                    .unwrap()
-                    .when
+                query.from,
+                app.cloud.as_ref().unwrap().envs[0].deployments[0].when
             );
             app.update(Msg::History(
                 query.clone(),

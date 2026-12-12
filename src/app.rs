@@ -198,13 +198,14 @@ impl App {
                     for (n, o) in new.envs.iter_mut().zip(old.envs) {
                         if !new.traffic_ok {
                             *n = EnvStats {
-                                deploy: n.deploy.take(),
+                                deployments: std::mem::take(&mut n.deployments),
+                                deployments_ok: n.deployments_ok,
                                 d1: n.d1.take(),
                                 ..o.clone()
                             };
                         }
-                        if !new.deploys_ok && n.deploy.is_none() {
-                            n.deploy = o.deploy;
+                        if !n.deployments_ok {
+                            n.deployments = o.deployments;
                         }
                         if !new.d1_ok {
                             n.d1 = o.d1;
@@ -220,7 +221,6 @@ impl App {
                         };
                     }
                     new.traffic_ok |= old.traffic_ok;
-                    new.deploys_ok |= old.deploys_ok;
                 }
                 if traffic_now {
                     self.cloud_at = Some(Utc::now());
@@ -361,7 +361,7 @@ impl App {
                 let Some(when) = self
                     .cloud
                     .as_ref()
-                    .and_then(|cloud| cloud.envs[self.env].deploy.as_ref()?.when)
+                    .and_then(|cloud| cloud.envs[self.env].deployments.first().map(|d| d.when))
                     .filter(|when| *when < to)
                 else {
                     self.notice = Some(("Deployment time unavailable".into(), self.tick));

@@ -18,9 +18,10 @@ pub struct Client {
     retry_at: std::sync::Mutex<Option<DateTime<Utc>>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Deploy {
-    pub when: Option<DateTime<Utc>>,
+    pub when: DateTime<Utc>,
+    pub split: bool,
     pub source: String,
     pub version: String,
 }
@@ -106,7 +107,9 @@ pub struct EnvStats {
     pub requests_today: f64,
     pub cpu_p50_ms: f64,
     pub cpu_p99_ms: f64,
-    pub deploy: Option<Deploy>,
+    pub chart_start: Option<DateTime<Utc>>,
+    pub deployments: Vec<Deploy>,
+    pub deployments_ok: bool,
     pub d1: Option<D1>,
 }
 
@@ -119,7 +122,7 @@ impl EnvStats {
         let last = d1
             .cleared
             .into_iter()
-            .chain(self.deploy.as_ref()?.when)
+            .chain(Some(self.deployments.first()?.when))
             .max()?;
         (changed - last > Span::seconds(60)).then_some(changed)
     }
@@ -133,7 +136,6 @@ pub struct Cloud {
     pub problems: Vec<String>,
     /// Which parts hold real numbers: loaded now, or kept from an earlier refresh.
     pub traffic_ok: bool,
-    pub deploys_ok: bool,
     /// Whether this refresh supplied D1 and monthly totals. Older values may still be present.
     pub d1_ok: bool,
     pub month_ok: bool,
@@ -146,6 +148,41 @@ pub struct LogEvent {
     pub trigger: String,
     pub message: String,
     pub raw: Value,
+}
+
+fn parse_deployments(result: &Value) -> Result<Vec<Deploy>> {
+    let mut list = Vec::new();
+    for row in result["deployments"]
+        .as_array()
+        .context("missing deployments")?
+    {
+        let when = DateTime::parse_from_rfc3339(
+            row["created_on"]
+                .as_str()
+                .context("missing deployment time")?,
+        )?
+        .with_timezone(&Utc);
+        let versions = row["versions"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .context("missing deployment versions")?;
+        for version in versions {
+            list.push(Deploy {
+                when,
+                split: versions.len() > 1
+                    || version["percentage"].as_f64().is_some_and(|p| p != 100.0),
+                version: version["version_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("missing version ID")?
+                    .into(),
+                source: row["source"].as_str().unwrap_or_default().into(),
+            });
+        }
+    }
+    // Keep older boundaries too, so the fifth visible version has a baseline.
+    list.sort_by_key(|d| std::cmp::Reverse(d.when));
+    Ok(list)
 }
 
 impl Client {
@@ -227,10 +264,11 @@ impl Client {
             }
         };
         cloud.traffic_ok = ok(self.traffic(&mut cloud));
-        cloud.deploys_ok = true;
         for (i, env) in ENVS.iter().enumerate() {
-            let deploy = self.deploy(env.script).map(|d| cloud.envs[i].deploy = d);
-            cloud.deploys_ok &= ok(deploy);
+            let stats = &mut cloud.envs[i];
+            stats.deployments_ok = ok(self
+                .deployments(env.script)
+                .map(|list| stats.deployments = list));
         }
         cloud.d1_ok = ok(self.d1(&mut cloud));
         cloud.month_ok = ok(self.month(&mut cloud));
@@ -269,6 +307,7 @@ impl Client {
 
         for (i, env) in ENVS.iter().enumerate() {
             let stats = &mut cloud.envs[i];
+            stats.chart_start = Some(start);
             stats.hourly = vec![(0.0, 0.0); 24];
             let (mut cpu50, mut cpu99, mut weight) = (0.0, 0.0, 0.0);
             for row in data["hourly"].as_array().into_iter().flatten() {
@@ -315,30 +354,12 @@ impl Client {
         Ok(())
     }
 
-    fn deploy(&self, script: &str) -> Result<Option<Deploy>> {
+    fn deployments(&self, script: &str) -> Result<Vec<Deploy>> {
         let result = self.get(&format!(
             "/accounts/{}/workers/scripts/{script}/deployments",
             self.account
         ))?;
-        let Some(latest) = result["deployments"]
-            .as_array()
-            .and_then(|list| list.first())
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Deploy {
-            when: latest["created_on"]
-                .as_str()
-                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.with_timezone(&Utc)),
-            source: latest["source"].as_str().unwrap_or("").to_owned(),
-            version: latest["versions"][0]["version_id"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(8)
-                .collect(),
-        }))
+        parse_deployments(&result)
     }
 
     fn d1(&self, cloud: &mut Cloud) -> Result<()> {
@@ -595,6 +616,19 @@ mod tests {
         assert_eq!(result.events.len(), LOG_LIMIT);
     }
 
+    #[test]
+    fn deployments_preserve_full_ids_and_split_rollouts() {
+        let rows = json!({"deployments":[
+            {"created_on":"2026-01-01T00:00:00Z","versions":[{"version_id":"12345678-full"}]},
+            {"created_on":"2026-01-02T00:00:00Z","versions":[{"version_id":"x","percentage":10},{"version_id":"y","percentage":90}]}
+        ]});
+        let list = parse_deployments(&rows).unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(list[0].split && list[1].split && !list[2].split);
+        assert_eq!(list[2].version, "12345678-full");
+        assert!(parse_deployments(&json!({"deployments":[{}]})).is_err());
+    }
+
     fn stats(changed: i64, cleared: Option<i64>, deploy: i64) -> EnvStats {
         let at = |m: i64| DateTime::from_timestamp(m * 60, 0).unwrap();
         EnvStats {
@@ -603,10 +637,10 @@ mod tests {
                 cleared: cleared.map(at),
                 changed: Some(at(changed)),
             }),
-            deploy: Some(Deploy {
-                when: Some(at(deploy)),
+            deployments: vec![Deploy {
+                when: at(deploy),
                 ..Deploy::default()
-            }),
+            }],
             ..EnvStats::default()
         }
     }

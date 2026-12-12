@@ -62,6 +62,8 @@ pub struct App {
     pub errors_only: bool,
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
+    pub search: String,
+    pub search_input: Option<String>,
     pub log_table: TableState,
     /// The selected event's JSON shown alone, without borders, so it can be selected with the
     /// mouse. A copy, so a refresh cannot swap or blank the event being read.
@@ -103,6 +105,8 @@ impl App {
             logs_error: [None, None],
             errors_only: false,
             hide_probes: true,
+            search: String::new(),
+            search_input: None,
             log_table: TableState::new().with_selected(Some(0)),
             full_event: None,
             scroll: 0,
@@ -198,10 +202,28 @@ impl App {
         ENVS[self.env].name
     }
 
-    /// Events of the selected environment after the level filter.
+    pub fn set_search(&mut self, query: String) {
+        self.search = query;
+        self.log_table.select(Some(0));
+    }
+
+    pub fn next_match(&mut self, backwards: bool) {
+        if self.search.is_empty() {
+            return;
+        }
+        let count = self.visible_logs().len();
+        if count > 0 {
+            let row = self.log_table.selected().unwrap_or(0);
+            let step = if backwards { count - 1 } else { 1 };
+            self.log_table.select(Some((row + step) % count));
+        }
+    }
+
+    /// The current sample after all local filters.
     pub fn visible_logs(&self) -> Vec<&LogEvent> {
         match &self.logs[self.env] {
             Some(events) => {
+                let query = self.search.to_lowercase();
                 // Only the request event carries the user agent; its log lines share the request ID.
                 let probes: HashSet<&str> = events
                     .iter()
@@ -218,6 +240,7 @@ impl App {
                                     .as_str()
                                     .is_some_and(|id| probes.contains(id)))
                     })
+                    .filter(|e| query.is_empty() || matches_search(e, &query))
                     .collect()
             }
             _ => Vec::new(),
@@ -317,6 +340,37 @@ impl App {
         }
         (score.clamp(0, 100) as u8, reasons)
     }
+}
+
+fn matches_search(event: &LogEvent, query: &str) -> bool {
+    fn contains(value: &serde_json::Value, query: &str) -> bool {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => s.to_lowercase().contains(query),
+            Value::Array(a) => a.iter().any(|v| contains(v, query)),
+            Value::Object(o) => o.values().any(|v| contains(v, query)),
+            _ => false,
+        }
+    }
+    let raw = &event.raw;
+    let meta = &raw["$metadata"];
+    let workers = &raw["$workers"];
+    event.message.to_lowercase().contains(query)
+        || event.trigger.to_lowercase().contains(query)
+        || [
+            &meta["message"],
+            &meta["requestId"],
+            &meta["url"],
+            &meta["error"],
+            &workers["event"]["request"]["url"],
+            &workers["exception"],
+            &workers["exceptions"],
+            &raw["message"],
+            &raw["exception"],
+            &raw["exceptions"],
+        ]
+        .iter()
+        .any(|v| contains(v, query))
 }
 
 pub fn is_probe(event: &LogEvent) -> bool {

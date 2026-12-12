@@ -236,7 +236,29 @@ fn handle_key(
         }
         return;
     }
+    if let Some(input) = &mut app.search_input {
+        match code {
+            KeyCode::Esc => app.search_input = None,
+            KeyCode::Enter => {
+                let query = app.search_input.take().unwrap();
+                app.set_search(query);
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) => input.push(c),
+            _ => {}
+        }
+        return;
+    }
     match code {
+        KeyCode::Char('/') if app.tab == Tab::Logs => app.search_input = Some(String::new()),
+        KeyCode::Char('n' | 'N') if app.tab == Tab::Logs => {
+            app.next_match(code == KeyCode::Char('N'))
+        }
+        KeyCode::Esc if app.tab == Tab::Logs && !app.search.is_empty() => {
+            app.set_search(String::new())
+        }
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => app.confirm_quit = true,
         KeyCode::Char('?') => {
@@ -302,6 +324,41 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         handle_key(app, code, KeyModifiers::NONE, &[], &every());
+    }
+
+    #[test]
+    fn search_combines_filters_and_wraps() {
+        use serde_json::json;
+        let mut app = App::new();
+        app.tab = Tab::Logs;
+        let event = |level: &str, id: &str| {
+            cf::LogEvent::from(&json!({
+                "$metadata":{"level":level,"requestId":id,"message":"Timeout"},
+                "$workers":{"exception":{"stack":"at query"},"event":{"request":{"url":"/blog"}}}
+            }))
+        };
+        app.logs[0] = Some(vec![
+            event("error", "A1"),
+            event("info", "B2"),
+            event("error", "C3"),
+        ]);
+        press(&mut app, KeyCode::Char('f'));
+        for (query, count) in [("A1", 1), ("BLOG", 2), ("query", 2), ("timeout", 2)] {
+            for c in format!("/{query}").chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.visible_logs().len(), count);
+        }
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.log_table.selected(), Some(1));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.log_table.selected(), Some(0));
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.search, "timeout");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.search.is_empty() && !app.confirm_quit && !app.quit);
     }
 
     #[test]

@@ -240,6 +240,13 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(input) = &app.search_input {
+        frame.render_widget(
+            Line::from(format!(" /{input}▏  Enter search · Esc cancel")),
+            area,
+        );
+        return;
+    }
     let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
         Tab::Overview => &[
@@ -253,7 +260,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs if app.full_event.is_some() => {
             &[("j/k", "scroll"), ("y", "copy"), ("esc", "back")]
         }
-        Tab::Logs => &[("y", "copy"), ("f", "errors only"), ("p", "probes")],
+        Tab::Logs => &[
+            ("/", "search"),
+            ("y", "copy"),
+            ("f", "errors only"),
+            ("p", "probes"),
+        ],
     };
     let mut spans = vec![Span::raw(" ")];
     for (i, (key, what)) in keys.iter().enumerate() {
@@ -1063,6 +1075,17 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.full_event.is_some() {
         return draw_full_event(frame, app, area);
     }
+    let area = if app.search.is_empty() {
+        area
+    } else {
+        let [status, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(
+            Line::from(format!(" /{} · n/N next/previous · Esc clear", app.search)).fg(MAUVE),
+            status,
+        );
+        rest
+    };
     let [list, detail] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(area);
     let filter = if app.errors_only {
         "errors only"
@@ -1190,6 +1213,8 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             "j k ↑ ↓",
             "Move through logs (PgUp/PgDn, g/G); scroll the event or help",
         ),
+        key("/", "Logs: search loaded events, Enter applies, Esc cancels or clears"),
+        key("n / N", "Next / previous search match"),
         key("f", "Logs: errors only"),
         key("p", "Logs: show or hide our own page probes"),
         key(

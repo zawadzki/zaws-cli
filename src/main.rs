@@ -13,6 +13,7 @@ mod export;
 mod health;
 mod logo;
 mod ui;
+mod usage;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -246,6 +247,17 @@ fn handle_key(
         app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
         return;
     }
+    if app.show_usage && !matches!(code, KeyCode::Char('?' | 'r' | 'q')) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('u' | '1') => app.show_usage = false,
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('2') => {
+                app.show_usage = false;
+                app.tab = Tab::Logs;
+            }
+            _ => {}
+        }
+        return;
+    }
     if let Some(table) = &mut app.comparison
         && !matches!(code, KeyCode::Char('?' | 'r' | 'q'))
     {
@@ -314,6 +326,7 @@ fn handle_key(
         return;
     }
     match code {
+        KeyCode::Char('u') if app.tab == Tab::Overview => app.show_usage = true,
         KeyCode::Char('v') if app.tab == Tab::Overview => {
             app.comparison = Some(ratatui::widgets::TableState::new().with_selected(Some(0)));
         }
@@ -631,6 +644,20 @@ mod tests {
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Char('e'));
         assert!(app.paused.is_none() && !app.follow && app.visible_logs().is_empty());
+    }
+
+    #[test]
+    fn usage_view_handles_help_escape_and_tab() {
+        let mut app = App::new();
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.show_usage && !app.help);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.show_usage && !app.confirm_quit);
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Tab);
+        assert!(!app.show_usage && app.tab == Tab::Logs);
     }
 
     #[test]

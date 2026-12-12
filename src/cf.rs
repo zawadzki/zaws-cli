@@ -134,8 +134,8 @@ pub struct Cloud {
     /// Which parts hold real numbers: loaded now, or kept from an earlier refresh.
     pub traffic_ok: bool,
     pub deploys_ok: bool,
+    /// Whether this refresh supplied D1 and monthly totals. Older values may still be present.
     pub d1_ok: bool,
-    /// Whether this refresh supplied the monthly totals. A prior snapshot can still be present.
     pub month_ok: bool,
 }
 

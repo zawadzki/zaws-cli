@@ -7,8 +7,7 @@ use ratatui::widgets::TableState;
 
 use crate::cf::{Cloud, EnvStats, LogEvent, LogPage, LogQuery, Month, RateLimit};
 use crate::config::{
-    CHECKS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
-    INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
+    CHECKS, ENVS, ERROR_SHARE, INCLUDED_D1_STORAGE_BYTES, PROBE_USER_AGENT, SLOW_MS,
 };
 use crate::health::{Cache, Probe};
 
@@ -73,6 +72,7 @@ pub struct App {
     /// Index into `PROBE_STEPS`, per environment.
     pub probe_step: [usize; 2],
     pub comparison: Option<TableState>,
+    pub show_usage: bool,
     pub help: bool,
     /// `esc` asks before quitting.
     pub confirm_quit: bool,
@@ -131,6 +131,7 @@ impl App {
                     .expect("probe_every_secs is one of PROBE_STEPS")
             }),
             comparison: None,
+            show_usage: false,
             help: false,
             confirm_quit: false,
             tick: 0,
@@ -220,7 +221,6 @@ impl App {
                     }
                     new.traffic_ok |= old.traffic_ok;
                     new.deploys_ok |= old.deploys_ok;
-                    new.d1_ok |= old.d1_ok;
                 }
                 if traffic_now {
                     self.cloud_at = Some(Utc::now());
@@ -583,6 +583,10 @@ impl App {
 
     /// 0–100 from what is wrong right now, with the reasons. Production weighs more than staging.
     pub fn health(&self) -> (u8, Vec<String>) {
+        self.health_at(Utc::now())
+    }
+
+    fn health_at(&self, now: DateTime<Utc>) -> (u8, Vec<String>) {
         let mut score: i32 = 100;
         let mut reasons = Vec::new();
         for (env, checks) in self.checks.iter().enumerate() {
@@ -641,27 +645,9 @@ impl App {
             }
             // Past the included amounts the Paid plan bills overage; nothing stops working.
             let m = &cloud.month;
-            let current = m.current_at(Utc::now());
-            let quota = [
-                (
-                    m.requests.filter(|_| current),
-                    INCLUDED_REQUESTS,
-                    "requests",
-                ),
-                (m.cpu_ms.filter(|_| current), INCLUDED_CPU_MS, "CPU time"),
-                (
-                    m.d1_rows_read.filter(|_| current),
-                    INCLUDED_D1_ROWS_READ,
-                    "D1 reads",
-                ),
-                (
-                    m.d1_rows_written.filter(|_| current),
-                    INCLUDED_D1_ROWS_WRITTEN,
-                    "D1 writes",
-                ),
-                (m.d1_storage_bytes, INCLUDED_D1_STORAGE_BYTES, "D1 storage"),
-            ];
-            for (value, included, what) in quota {
+            let quota = m.usage(now).map(|u| (u.used, u.included, u.label));
+            let storage = (m.d1_storage_bytes, INCLUDED_D1_STORAGE_BYTES, "D1 storage");
+            for (value, included, what) in quota.into_iter().chain([storage]) {
                 let Some(used) = value.map(|v| v / included) else {
                     continue;
                 };
@@ -736,6 +722,22 @@ pub fn is_error(event: &LogEvent) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_observed_current_month_usage_affects_health() {
+        use chrono::TimeZone;
+        let mut app = App::new();
+        let now = Utc.with_ymd_and_hms(2026, 4, 16, 0, 0, 0).unwrap();
+        let mut cloud = Cloud::default();
+        cloud.month.observed_at = Some(now);
+        cloud.month.requests = Some(6e6);
+        assert!(cloud.month.usage(now)[0].forecast.as_ref().unwrap().over > 0.0);
+        app.cloud = Some(cloud);
+        assert_eq!(app.health_at(now).0, 100);
+        app.cloud.as_mut().unwrap().month.requests = Some(9e6);
+        assert_eq!(app.health_at(now).0, 90);
+        assert_eq!(app.health_at(now + chrono::Duration::days(15)).0, 100);
+    }
 
     #[test]
     fn hides_our_probes_and_their_log_lines() {

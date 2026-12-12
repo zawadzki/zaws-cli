@@ -13,8 +13,7 @@ use ratatui::widgets::{
 use crate::app::{App, Tab};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
-    CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS,
-    INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN, INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS,
+    CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, ERROR_SHARE, INCLUDED_D1_STORAGE_BYTES,
     KEYCHAIN_SERVICE, LOG_LIMIT, PROBE_STEPS, SLOW_MS,
 };
 use crate::health::Cache;
@@ -45,6 +44,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
     draw_header(frame, app, header);
     match app.tab {
+        Tab::Overview if app.show_usage => draw_forecast(frame, app, body, Utc::now()),
         Tab::Overview if app.comparison.is_some() => draw_comparison(frame, app, body),
         Tab::Overview => draw_overview(frame, app, body),
         Tab::Logs => draw_logs(frame, app, body),
@@ -280,11 +280,13 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     }
     let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
+        Tab::Overview if app.show_usage => &[("esc", "back"), ("r", "refresh"), ("?", "help")],
         Tab::Overview if app.comparison.is_some() => {
             &[("esc", "back"), ("j/k", "page"), ("r", "refresh")]
         }
         Tab::Overview => &[
             ("v", "compare"),
+            ("u", "usage"),
             ("e", "env"),
             ("r", "refresh"),
             ("p", &probe),
@@ -1060,40 +1062,66 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
         return no_data(frame, app, inner);
     };
     let m = &cloud.month;
-    let current = m.current_at(Utc::now());
-    let note = if !current {
-        "awaiting this month · UTC"
-    } else if !cloud.month_ok {
-        "stale · UTC"
+    let now = Utc::now();
+    let metrics = m.usage(now);
+    let note = if !m.current_at(now) {
+        "awaiting this month · UTC".into()
     } else {
-        "included this month, UTC"
-    };
-    let inner = section(frame, area, "▤", "Paid plan", note);
-    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
-    let metrics = [
-        ("Requests", m.requests, INCLUDED_REQUESTS),
-        ("CPU ms", m.cpu_ms, INCLUDED_CPU_MS),
-        ("D1 reads", m.d1_rows_read, INCLUDED_D1_ROWS_READ),
-        ("D1 writes", m.d1_rows_written, INCLUDED_D1_ROWS_WRITTEN),
-    ];
-    for (&row, (label, amount, included)) in rows.iter().zip(metrics) {
-        if let Some(value) = amount.filter(|_| current) {
-            meter(
-                frame,
-                row,
-                label,
-                value / included,
-                format!("{} / {}", short(value), short(included)),
-            );
+        let end = m.observed_at.unwrap();
+        let stale = if cloud.month_ok { "" } else { "stale · " };
+        let hint = if metrics.iter().any(|u| u.forecast.is_some()) {
+            "→ month end"
         } else {
-            fact(frame, row, label, vec![muted("unavailable")]);
-        }
+            "forecast after 24h"
+        };
+        format!("{stale}{} UTC · {hint}", end.format("%d %b %H:%M"))
+    };
+    let inner = section(frame, area, "▤", "Paid plan", &note);
+    let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
+    for (&row, metric) in rows.iter().zip(metrics) {
+        let Some(value) = metric.used else {
+            fact(frame, row, metric.label, vec![muted("unavailable")]);
+            continue;
+        };
+        let meter_area = if let Some(f) = metric.forecast
+            && row.width >= 35
+        {
+            let wide = row.width >= 46;
+            let [actual, estimate] = Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(if wide { 18 } else { 9 }),
+            ])
+            .areas(row);
+            let text = if f.over > 0.0 && wide {
+                format!("→ {} +{}", short(f.total), short(f.over))
+            } else if f.over > 0.0 {
+                format!("+{}", short(f.over))
+            } else {
+                format!("→ {}", short(f.total))
+            };
+            frame.render_widget(
+                Line::from(text)
+                    .fg(if f.over > 0.0 { PEACH } else { SKY })
+                    .right_aligned(),
+                estimate,
+            );
+            actual
+        } else {
+            row
+        };
+        meter(
+            frame,
+            meter_area,
+            metric.label,
+            value / metric.included,
+            format!("{} / {}", short(value), short(metric.included)),
+        );
     }
     if let Some(storage) = m.d1_storage_bytes {
         meter(
             frame,
             rows[4],
-            "D1 size",
+            if cloud.d1_ok { "D1 size" } else { "D1 stale" },
             storage / INCLUDED_D1_STORAGE_BYTES,
             format!("{} / {}", bytes(storage), bytes(INCLUDED_D1_STORAGE_BYTES)),
         );
@@ -1108,6 +1136,107 @@ fn draw_quotas(frame: &mut Frame, app: &App, cloud: Option<&Cloud>, area: Rect) 
         None => vec![muted("no database with this Worker's name")],
     };
     fact(frame, rows[5], "This env", this);
+}
+
+fn draw_forecast(frame: &mut Frame, app: &App, area: Rect, now: DateTime<Utc>) {
+    let inner = section(frame, area, "▤", "Paid plan", "Account forecast · UTC");
+    let Some(cloud) = app
+        .cloud
+        .as_ref()
+        .filter(|c| c.month.observed_at.is_some() || c.month.d1_storage_bytes.is_some())
+    else {
+        return no_data(frame, app, inner);
+    };
+    let m = &cloud.month;
+    let metrics = m.usage(now);
+    let observed = m.observed_at.filter(|_| m.current_at(now));
+    let stale = observed.is_some() && !cloud.month_ok;
+    let period = match observed {
+        Some(end) => format!(
+            "{}01 {} – {} UTC",
+            if stale { "Stale · " } else { "" },
+            end.format("%b"),
+            end.format("%d %b %Y %H:%M")
+        ),
+        None => "Waiting for this month’s totals".to_owned(),
+    };
+    let [heading, table, notes] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(5),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Line::from(period).fg(if stale { PEACH } else { SUBTEXT }),
+        heading,
+    );
+    let wide = inner.width >= 59;
+    let mut titles = vec!["Metric", "Used"];
+    if wide {
+        titles.push("Included");
+    }
+    titles.extend(["Month end", "Over"]);
+    let widths = std::iter::once(Constraint::Length(10))
+        .chain(std::iter::repeat_n(Constraint::Fill(1), titles.len() - 1));
+    let header = Row::new(titles.into_iter().enumerate().map(|(i, title)| {
+        let line = Line::from(title);
+        if i == 0 { line } else { line.right_aligned() }
+    }))
+    .fg(MAUVE)
+    .bold();
+    let rows = metrics.iter().map(|metric| {
+        let number = |value: Option<f64>| {
+            Line::from(value.map(short).unwrap_or_else(|| "–".into())).right_aligned()
+        };
+        let mut cells = vec![Line::from(metric.label), number(metric.used)];
+        if wide {
+            cells.push(number(Some(metric.included)));
+        }
+        let forecast = metric.forecast.as_ref();
+        cells.push(number(forecast.map(|f| f.total)).fg(SKY));
+        let over = forecast.map(|f| f.over);
+        cells.push(number(over).fg(if over.is_some_and(|n| n > 0.0) {
+            PEACH
+        } else {
+            SUBTEXT
+        }));
+        Row::new(cells)
+    });
+    frame.render_widget(Table::new(rows, widths).header(header), table);
+    let mut lines = Vec::new();
+    if observed.is_some() && metrics.iter().all(|u| u.forecast.is_none()) {
+        lines.push(Line::from("Forecast starts after 24 hours of UTC usage.").fg(YELLOW));
+    } else if let Some(usd) = metrics
+        .iter()
+        .map(|u| u.forecast.as_ref().map(|f| f.usd))
+        .sum::<Option<f64>>()
+    {
+        let cost = if usd > 0.0 && usd < 0.01 {
+            "<$0.01".into()
+        } else {
+            format!("${usd:.2}")
+        };
+        lines.push(Line::from(format!("Estimated overage · {cost} USD")).fg(TEXT));
+        lines.push(Line::from("Standard rates for these four metrics only.").fg(OVERLAY));
+    } else {
+        lines.push(Line::from("Missing usage · no combined cost estimate").fg(YELLOW));
+    }
+    let size = m
+        .d1_storage_bytes
+        .map(bytes)
+        .unwrap_or_else(|| "unavailable".into());
+    let age = if !cloud.d1_ok && m.d1_storage_bytes.is_some() {
+        "stale snapshot"
+    } else {
+        "snapshot only"
+    };
+    lines.push(Line::from(format!("D1 storage · {size} · {age}")).fg(SUBTEXT));
+    lines.push(
+        Line::from("Assumes usage continues at the average rate since the UTC month began.")
+            .fg(OVERLAY),
+    );
+    lines.push(Line::from("Billing dates, plan terms and sampled usage can differ.").fg(OVERLAY));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), notes);
 }
 
 fn log_time(event: &crate::cf::LogEvent) -> String {
@@ -1424,6 +1553,9 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("j/k, Enter", "Overview: select an error group and open its logs"),
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
+        key("u", "Overview: account usage and UTC month-end forecast"),
+        muted("  After 24 h, → estimates month-end usage at the observed rate.").into(),
+        muted("  + shows projected excess units. Storage is a snapshot.").into(),
         key("v", "Overview: compare pages, j/k selects a check, Esc returns"),
         muted("  Times in ms cover response headers and the full download.").into(),
         muted("  Login means staging is behind Access and has no health penalty.").into(),
@@ -1669,6 +1801,80 @@ mod tests {
             .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn forecast_screen(app: &App, now: DateTime<Utc>, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw_forecast(frame, app, frame.area(), now))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn forecast_preserves_the_observation_window_on_failure() {
+        use chrono::TimeZone;
+        let mut app = sample();
+        let end = Utc.with_ymd_and_hms(2026, 4, 16, 0, 0, 0).unwrap();
+        let m = &mut app.cloud.as_mut().unwrap().month;
+        m.observed_at = Some(end);
+        m.requests = Some(6e6);
+        for (width, height) in [(52, 13), (130, 30)] {
+            let screen = forecast_screen(&app, end, width, height);
+            for expected in [
+                "01 Apr – 16 Apr 2026 00:00 UTC",
+                "Month end",
+                "Over",
+                "12.0M",
+                "2.0M",
+                "$0.60 USD",
+                "6.4 MB",
+            ] {
+                assert!(screen.contains(expected), "missing {expected} in {screen}");
+            }
+            assert_eq!(screen.contains("Included"), width > 60);
+        }
+        app.update(failed_refresh());
+        let stale = forecast_screen(&app, end + chrono::Duration::days(5), 80, 20);
+        for expected in ["Stale", "12.0M", "$0.60 USD", "stale snapshot"] {
+            assert!(stale.contains(expected), "{stale}");
+        }
+        let next = forecast_screen(&app, end + chrono::Duration::days(15), 80, 20);
+        assert!(next.contains("Waiting") && !next.contains("12.0M") && !next.contains("USD"));
+    }
+
+    #[test]
+    fn forecast_waits_for_data_and_suppresses_incomplete_costs() {
+        use chrono::TimeZone;
+        let mut app = App::new();
+        app.show_usage = true;
+        app.update(Msg::NoCloud("No token".into()));
+        assert!(render_at(&mut app, 52, 16).contains("No token"));
+        let mut app = sample();
+        let early = Utc.with_ymd_and_hms(2024, 2, 1, 23, 59, 59).unwrap();
+        app.cloud.as_mut().unwrap().month.observed_at = Some(early);
+        let screen = forecast_screen(&app, early, 80, 20);
+        assert!(screen.contains("after 24 hours") && !screen.contains("USD"));
+        let end = early + chrono::Duration::days(1);
+        let m = &mut app.cloud.as_mut().unwrap().month;
+        m.observed_at = Some(end);
+        m.cpu_ms = None;
+        let screen = forecast_screen(&app, end, 80, 20);
+        assert!(screen.contains("Missing usage") && !screen.contains("USD"));
+        assert!(
+            screen
+                .lines()
+                .find(|line| line.contains("CPU ms"))
+                .unwrap()
+                .contains('–')
+        );
     }
 
     #[test]

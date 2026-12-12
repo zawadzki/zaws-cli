@@ -13,6 +13,23 @@ A terminal dashboard for the [zawdam.dev](https://zawdam.dev) portfolio on Cloud
 
 When a Cloudflare call fails, its panels keep the last numbers they had and the footer's `stats … ago` keeps counting from them. A panel with no numbers yet shows the error. The health score drops by 11, so the header can't say "All clear" while the data is stale. A failed logs refresh likewise keeps the events already listed and shows the error on the panel's border.
 
+## Forecasting account usage
+
+Press `u` on Overview to see the account forecast. Escape returns to Overview. The Paid plan meters show usage so far against each allowance. Where space permits, `→` shows the projected total and `+` shows units above the allowance. Only measured usage affects health.
+
+The forecast starts after 24 hours of the UTC calendar month. It divides usage by the elapsed time since midnight on the first day and multiplies by the full month length. The dates above the table show the observation window. A failed refresh keeps that window fixed and marks the result stale. At month rollover, previous totals disappear until the next successful query. A dash means a value is unavailable. D1 storage stays a snapshot.
+
+The USD estimate covers only the four projected overages below. It uses public [Workers Standard](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 Paid](https://developers.cloudflare.com/d1/platform/pricing/) rates. The dashboard hides the combined estimate if any of the four totals is missing.
+
+| Metric | Included per month | USD per additional million units |
+| --- | ---: | ---: |
+| Requests | 10 million | $0.30 |
+| CPU milliseconds | 30 million | $0.02 |
+| D1 rows read | 25 billion | $0.001 |
+| D1 rows written | 50 million | $1.00 |
+
+Actual charges can differ because of sampling, usage changes, billing dates and account terms. The estimate excludes base fees, storage, other products and taxes.
+
 ## Checking page content
 
 Press `v` on Overview to compare the latest production and staging probes side by side. Use `j` and `k` to see the selected check’s full result, then Escape to return. Each column shows its last update age. The two environments run on separate schedules. The times in milliseconds measure when the response headers are available and when the download finishes. Header time is an upper bound on time to first byte. Both measurements exclude content validation.

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use chrono::{DateTime, Utc};
 use ratatui::widgets::TableState;
 
-use crate::cf::{Cloud, EnvStats, LogEvent, Month};
+use crate::cf::{Cloud, EnvStats, LogEvent, LogPage, LogQuery, Month, RateLimit};
 use crate::config::{
     CHECKS, ENVS, ERROR_SHARE, INCLUDED_CPU_MS, INCLUDED_D1_ROWS_READ, INCLUDED_D1_ROWS_WRITTEN,
     INCLUDED_D1_STORAGE_BYTES, INCLUDED_REQUESTS, PROBE_USER_AGENT, SLOW_MS,
@@ -18,6 +18,7 @@ pub enum Msg {
     /// One probe's result: environment, check index, probe.
     Health(usize, usize, Probe),
     Cloud(Box<Cloud>),
+    History(LogQuery, anyhow::Result<LogPage>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
     Busy(bool),
@@ -57,6 +58,15 @@ pub struct RequestView {
     origin: serde_json::Value,
 }
 
+pub struct HistoryView {
+    pub query: LogQuery,
+    pub page: Option<LogPage>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub retry_at: Option<DateTime<Utc>>,
+    origin: Option<serde_json::Value>,
+}
+
 pub struct App {
     pub tab: Tab,
     pub env: usize,
@@ -76,6 +86,10 @@ pub struct App {
     pub logs: [Option<Vec<LogEvent>>; 2],
     /// Why the latest logs refresh failed, cleared by the next good one.
     pub logs_error: [Option<String>; 2],
+    pub time_picker: bool,
+    pub history: Option<HistoryView>,
+    pub pending: Option<LogQuery>,
+    generation: u64,
     pub errors_only: bool,
     /// Hide our own page probes and anything they logged. On by default.
     pub hide_probes: bool,
@@ -123,6 +137,10 @@ impl App {
             no_cloud: None,
             logs: [None, None],
             logs_error: [None, None],
+            time_picker: false,
+            history: None,
+            pending: None,
+            generation: 0,
             errors_only: false,
             hide_probes: true,
             selected_group: None,
@@ -202,9 +220,36 @@ impl App {
                 }
                 self.cloud = Some(new);
             }
+            Msg::History(query, result) => {
+                if query.env != self.env
+                    || self
+                        .history
+                        .as_ref()
+                        .is_none_or(|h| h.query.generation != query.generation)
+                {
+                    return;
+                }
+                let selected = self.selected_event().map(|e| e.raw.clone());
+                let view = self.history.as_mut().unwrap();
+                view.loading = false;
+                match result {
+                    Ok(page) => {
+                        view.page = Some(page);
+                        view.error = None;
+                        view.retry_at = None;
+                        if let Some(raw) = selected {
+                            self.restore_selection(&raw);
+                        }
+                    }
+                    Err(err) => {
+                        view.retry_at = err.downcast_ref::<RateLimit>().map(|r| r.0);
+                        view.error = Some(err.to_string());
+                    }
+                }
+            }
             Msg::Logs(env, Ok(events)) => {
                 // Keep the cursor on the same event, wherever the refresh moved it.
-                let selected = (env == self.env)
+                let selected = (env == self.env && self.history.is_none())
                     .then(|| self.selected_event().map(|e| e.raw.clone()))
                     .flatten();
                 self.logs[env] = Some(events);
@@ -219,7 +264,10 @@ impl App {
             Msg::Logs(env, Err(err)) => self.logs_error[env] = Some(err),
             Msg::Busy(true) => self.busy += 1,
             Msg::Busy(false) => self.busy = (self.busy - 1).max(0),
-            Msg::NoCloud(why) => self.no_cloud = Some(why),
+            Msg::NoCloud(why) => {
+                self.close_history();
+                self.no_cloud = Some(why);
+            }
         }
     }
 
@@ -287,8 +335,84 @@ impl App {
         self.tab = Tab::Logs;
     }
 
+    pub fn run_history(&mut self, range: char) {
+        self.time_picker = false;
+        if let Some(reason) = &self.no_cloud {
+            self.notice = Some((reason.clone(), self.tick));
+            return;
+        }
+        let to = Utc::now();
+        let from = match range {
+            '1' => to - chrono::Duration::minutes(15),
+            '2' => to - chrono::Duration::hours(1),
+            '3' => to - chrono::Duration::hours(24),
+            'd' => {
+                let Some(when) = self
+                    .cloud
+                    .as_ref()
+                    .and_then(|cloud| cloud.envs[self.env].deploy.as_ref()?.when)
+                    .filter(|when| *when < to)
+                else {
+                    self.notice = Some(("Deployment time unavailable".into(), self.tick));
+                    return;
+                };
+                when
+            }
+            _ => return,
+        };
+        let origin = self.selected_event().map(|e| e.raw.clone());
+        self.generation += 1;
+        let query = LogQuery {
+            env: self.env,
+            generation: self.generation,
+            from,
+            to,
+            text: self.search.clone(),
+        };
+        self.pending = Some(query.clone());
+        self.history = Some(HistoryView {
+            query,
+            page: None,
+            error: None,
+            loading: true,
+            retry_at: None,
+            origin,
+        });
+        self.log_table.select(Some(0));
+    }
+
+    pub fn retry_history(&mut self) {
+        let Some(view) = self.history.as_mut() else {
+            return;
+        };
+        if view.loading || view.retry_at.is_some_and(|t| t > Utc::now()) {
+            return;
+        }
+        view.loading = true;
+        view.retry_at = None;
+        self.pending = Some(view.query.clone());
+    }
+
+    pub fn close_history(&mut self) {
+        self.pending = None;
+        if let Some(view) = self.history.take() {
+            self.log_table.select(Some(0));
+            if let Some(raw) = view.origin {
+                self.restore_selection(&raw);
+            }
+        }
+    }
+
+    pub fn sample(&self) -> Option<&[LogEvent]> {
+        match &self.history {
+            Some(view) => view.page.as_ref().map(|p| p.events.as_slice()),
+            None => self.logs[self.env].as_deref(),
+        }
+    }
+
     pub fn leave_logs(&mut self) {
         self.close_request();
+        self.close_history();
         if let Some(view) = self.group.take() {
             self.search = view.search;
             self.log_table.select(Some(0));
@@ -348,7 +472,7 @@ impl App {
 
     /// The current sample after all local filters.
     pub fn visible_logs(&self) -> Vec<&LogEvent> {
-        match &self.logs[self.env] {
+        match self.sample() {
             Some(events) => {
                 if let Some(view) = &self.request {
                     // The sample arrives newest first. Include every level and stack frame.
@@ -358,7 +482,12 @@ impl App {
                         .filter(|e| request_id(e) == Some(view.id.as_str()))
                         .collect();
                 }
-                let query = self.search.to_lowercase();
+                // Cloudflare already applied the full-text search across all fields.
+                let query = if self.history.is_some() {
+                    String::new()
+                } else {
+                    self.search.to_lowercase()
+                };
                 // Overview counts all errors, including those from our probes.
                 if let Some(view) = &self.group {
                     return events

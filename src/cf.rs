@@ -1,5 +1,6 @@
 //! Cloudflare REST and GraphQL calls. Every call is read-only.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,6 +15,7 @@ pub struct Client {
     agent: ureq::Agent,
     token: String,
     pub account: String,
+    retry_at: std::sync::Mutex<Option<DateTime<Utc>>>,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +121,7 @@ impl Client {
             .build();
         let mut client = Client {
             agent: config.into(),
+            retry_at: Default::default(),
             token,
             account: account.unwrap_or_default(),
         };
@@ -372,36 +375,130 @@ impl Client {
         Ok(())
     }
 
-    /// The newest `LOG_LIMIT` Workers Logs events of the last 24 hours. Cloudflare asks for the Workers
-    /// Observability Write permission even for this read-only query.
     pub fn logs(&self, script: &str) -> Result<Vec<LogEvent>> {
-        let now = Utc::now().timestamp_millis();
-        let body = json!({
-            "queryId": "zaws-recent-events",
-            "dry": true,
-            "view": "events",
-            "limit": LOG_LIMIT,
-            "timeframe": { "from": now - 24 * 3600 * 1000, "to": now },
-            "parameters": {
-                "filters": [{ "key": "$metadata.service", "operation": "eq", "type": "string", "value": script }],
-            },
-        });
-        let result = self.post(
-            &format!(
-                "/accounts/{}/workers/observability/telemetry/query",
-                self.account
-            ),
-            body,
-        )?;
-        let mut events: Vec<LogEvent> = result["events"]["events"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(LogEvent::from)
-            .collect();
-        events.sort_by_key(|e| std::cmp::Reverse(e.time));
-        Ok(events)
+        let now = Utc::now();
+        let body = log_body(script, now - Span::hours(24), now, "");
+        Ok(collect_pages(body, 1, |body| self.log_page(body))?.events)
     }
+
+    fn log_page(&self, body: Value) -> Result<Value> {
+        if let Some(until) = *self.retry_at.lock().unwrap()
+            && until > Utc::now()
+        {
+            return Err(RateLimit(until).into());
+        }
+        let path = format!(
+            "/accounts/{}/workers/observability/telemetry/query",
+            self.account
+        );
+        let mut response = self
+            .agent
+            .post(format!("{API}{path}"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(body)?;
+        if response.status().as_u16() == 429 {
+            let delay = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(60)
+                .clamp(1, 86400);
+            let until = Utc::now() + Span::seconds(delay);
+            *self.retry_at.lock().unwrap() = Some(until);
+            return Err(RateLimit(until).into());
+        }
+        Self::unwrap("Workers Logs", response.body_mut().read_json()?)
+    }
+
+    pub fn history(&self, query: &LogQuery) -> Result<LogPage> {
+        let body = log_body(ENVS[query.env].script, query.from, query.to, &query.text);
+        collect_pages(body, HISTORY_PAGES, |body| self.log_page(body))
+    }
+}
+
+pub const HISTORY_PAGES: usize = 4;
+
+#[derive(Debug)]
+pub struct RateLimit(pub DateTime<Utc>);
+
+impl std::fmt::Display for RateLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Rate limited until {} UTC", self.0.format("%H:%M:%S"))
+    }
+}
+impl std::error::Error for RateLimit {}
+
+#[derive(Clone)]
+pub struct LogQuery {
+    pub env: usize,
+    pub generation: u64,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub text: String,
+}
+
+pub struct LogPage {
+    pub events: Vec<LogEvent>,
+    pub limited: bool,
+}
+
+fn log_body(script: &str, from: DateTime<Utc>, to: DateTime<Utc>, text: &str) -> Value {
+    let mut body = json!({
+        "queryId": "zaws-recent-events", "dry": true, "view": "events",
+        "limit": LOG_LIMIT,
+        "timeframe": { "from": from.timestamp_millis(), "to": to.timestamp_millis() },
+        "parameters": {
+            "filters": [{ "key": "$metadata.service", "operation": "eq", "type": "string", "value": script }],
+        },
+    });
+    if !text.is_empty() {
+        body["parameters"]["needle"] = json!({"value": text, "isRegex": false, "matchCase": false});
+    }
+    body
+}
+
+fn collect_pages(
+    mut body: Value,
+    pages: usize,
+    mut fetch: impl FnMut(Value) -> Result<Value>,
+) -> Result<LogPage> {
+    let mut events = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cursors = HashSet::new();
+    let mut limited = false;
+    for _ in 0..pages {
+        let result = fetch(body.clone())?;
+        let rows = result["events"]["events"]
+            .as_array()
+            .context("missing log events")?;
+        for row in rows {
+            if let Some(id) = event_id(row)
+                && !seen.insert(id.to_owned())
+            {
+                continue;
+            }
+            events.push(LogEvent::from(row));
+        }
+        limited = rows.len() >= LOG_LIMIT;
+        if !limited {
+            break;
+        }
+        let Some(cursor) = rows.last().and_then(event_id) else {
+            break;
+        };
+        if !cursors.insert(cursor.to_owned()) {
+            break;
+        }
+        body["offset"] = json!(cursor);
+        body["offsetDirection"] = json!("next");
+    }
+    events.sort_by_key(|e| std::cmp::Reverse(e.time));
+    Ok(LogPage { events, limited })
+}
+
+fn event_id(raw: &Value) -> Option<&str> {
+    raw["$metadata"]["id"].as_str().filter(|id| !id.is_empty())
 }
 
 impl From<&Value> for LogEvent {
@@ -428,6 +525,37 @@ impl From<&Value> for LogEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_uses_stable_cursors_and_deduplicates_by_event_id() {
+        let now = Utc::now();
+        let body = log_body("staging", now - Span::hours(1), now, "failure");
+        let row = |id: usize| json!({"timestamp":42, "$metadata":{"id":id.to_string(),"message":"failure"}});
+        let rows = (0..LOG_LIMIT).map(row).collect::<Vec<_>>();
+        let mut calls = 0;
+        let result = collect_pages(body.clone(), HISTORY_PAGES, |page| {
+            calls += 1;
+            assert_eq!(page["timeframe"], body["timeframe"]);
+            assert_eq!(page["parameters"]["needle"]["value"], "failure");
+            if calls == 1 {
+                return Ok(json!({"events":{"events":rows}}));
+            }
+            assert_eq!(page["offset"], (LOG_LIMIT - 1).to_string());
+            Ok(json!({"events":{"events":[row(LOG_LIMIT-1),row(LOG_LIMIT)]}}))
+        })
+        .unwrap();
+        assert_eq!(result.events.len(), LOG_LIMIT + 1);
+        assert!(!result.limited);
+        let mut calls = 0;
+        let result = collect_pages(body, HISTORY_PAGES, |_| {
+            calls += 1;
+            Ok(json!({"events":{"events":rows}}))
+        })
+        .unwrap();
+        assert!(result.limited);
+        assert_eq!(calls, 2);
+        assert_eq!(result.events.len(), LOG_LIMIT);
+    }
 
     fn stats(changed: i64, cleared: Option<i64>, deploy: i64) -> EnvStats {
         let at = |m: i64| DateTime::from_timestamp(m * 60, 0).unwrap();

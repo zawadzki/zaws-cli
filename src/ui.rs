@@ -240,6 +240,13 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    if app.time_picker {
+        frame.render_widget(
+            Line::from(" Cloudflare  1 15m  2 1h  3 24h  d deploy  Esc back").fg(MAUVE),
+            area,
+        );
+        return;
+    }
     if let Some(input) = &app.search_input {
         frame.render_widget(
             Line::from(format!(" /{input}▏  Enter search · Esc cancel")),
@@ -264,9 +271,11 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Logs if app.request.is_some() => {
             &[("esc", "back"), ("c", "copy ID"), ("enter", "JSON")]
         }
+        Tab::Logs if app.history.is_some() => &[("esc", "back"), ("r", "retry"), ("i", "request")],
         Tab::Logs if app.group.is_some() => &[("esc", "back"), ("i", "request"), ("/", "search")],
         Tab::Logs => &[
             ("/", "search"),
+            ("t", "range"),
             ("i", "request"),
             ("c", "ID"),
             ("y", "copy"),
@@ -1076,11 +1085,45 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.full_event.is_some() {
         return draw_full_event(frame, app, area);
     }
+    let area = if let Some(view) = &app.history {
+        let [line, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        let state = if view.loading {
+            "Loading"
+        } else if view.error.is_some() && view.page.is_some() {
+            "Stale"
+        } else if view.error.is_some() {
+            "Failed"
+        } else if view.page.as_ref().is_some_and(|p| p.limited) {
+            "Truncated?"
+        } else {
+            "Snapshot"
+        };
+        let count = view.page.as_ref().map_or(0, |p| p.events.len());
+        let limit = LOG_LIMIT * crate::cf::HISTORY_PAGES;
+        let from = view.query.from.with_timezone(&chrono::Local);
+        let to = view.query.to.with_timezone(&chrono::Local);
+        frame.render_widget(
+            Line::from(format!(
+                " {state} {count}/{limit} · {}–{}",
+                from.format("%m-%d %H:%M"),
+                to.format("%m-%d %H:%M")
+            ))
+            .fg(PEACH),
+            line,
+        );
+        rest
+    } else {
+        area
+    };
     let status = match (&app.request, &app.group, app.search.as_str()) {
         (Some(view), _, _) => Some(format!(" Request {} · oldest first", view.id)),
         (_, Some(group), "") => Some(format!(" Error group · {}", group.message)),
         (_, Some(group), query) => Some(format!(" /{query} · Error group · {}", group.message)),
         (_, _, "") => None,
+        (_, _, query) if app.history.is_some() => {
+            Some(format!(" /{query} · n/N next/previous · Esc back"))
+        }
         (_, _, query) => Some(format!(" /{query} · n/N next/previous · Esc clear")),
     };
     let area = if let Some(text) = status {
@@ -1106,18 +1149,28 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!("{filter} · with our probes")
     };
+    let span = if app.history.is_some() {
+        "Cloudflare query".into()
+    } else {
+        log_span(app)
+    };
     let mut block = panel(
-        &format!(
-            "Workers Logs · {} · {} · {filter}",
-            app.env_name(),
-            log_span(app)
-        ),
+        &format!("Workers Logs · {} · {span} · {filter}", app.env_name()),
         "≡",
     );
     let events = app.visible_logs();
     let count = events.len();
-    let error = app.logs_error[app.env].clone();
-    let empty = match (&app.logs[app.env], &error) {
+    let error = match &app.history {
+        Some(view) => match view.retry_at {
+            Some(until) => Some(format!(
+                "Rate limited · retry in {}s",
+                (until - Utc::now()).num_seconds().max(0)
+            )),
+            None => view.error.clone(),
+        },
+        None => app.logs_error[app.env].clone(),
+    };
+    let empty = match (app.sample(), &error) {
         (None, Some(err)) => Some(Span::styled(err.clone(), Style::new().fg(PEACH))),
         (None, None) => Some(muted(
             app.no_cloud
@@ -1131,7 +1184,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => None,
     };
     // Older events stay listed; the failed refresh is noted on the border.
-    if let (Some(_), Some(err)) = (&app.logs[app.env], error) {
+    if let (Some(_), Some(err)) = (app.sample(), error) {
         block = block.title_bottom(Line::from(Span::styled(
             format!(" ⚠ {err} "),
             Style::new().fg(PEACH),
@@ -1227,6 +1280,8 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
             "Move through logs (PgUp/PgDn, g/G); scroll the event or help",
         ),
         key("/", "Logs: search loaded events, Enter applies, Esc cancels or clears"),
+        key("t / d", "Send current search to Cloudflare for a range / since deploy"),
+        key("r / Esc", "In a query: reload the snapshot / return to local logs"),
         key("n / N", "Next / previous search match"),
         key("f", "Logs: errors only"),
         key("p", "Logs: show or hide our own page probes"),
@@ -1479,6 +1534,49 @@ mod tests {
             "6.4 MB / 5 GB",
         ] {
             assert!(screen.contains(text), "missing {text}");
+        }
+    }
+
+    #[test]
+    fn history_keeps_stale_results_during_rate_limits() {
+        for (w, h) in [(52, 16), (130, 42)] {
+            let mut app = sample();
+            app.tab = Tab::Logs;
+            app.run_history('d');
+            let query = app.pending.take().unwrap();
+            assert_eq!(
+                Some(query.from),
+                app.cloud.as_ref().unwrap().envs[0]
+                    .deploy
+                    .as_ref()
+                    .unwrap()
+                    .when
+            );
+            app.update(Msg::History(
+                query.clone(),
+                Ok(crate::cf::LogPage {
+                    events: app.logs[0].clone().unwrap(),
+                    limited: true,
+                }),
+            ));
+            assert!(render_at(&mut app, w, h).contains("Truncated?"));
+            app.retry_history();
+            let retry = app.pending.take().unwrap();
+            app.update(Msg::History(
+                retry,
+                Err(crate::cf::RateLimit(Utc::now() + chrono::Duration::minutes(1)).into()),
+            ));
+            app.retry_history();
+            assert!(app.pending.is_none());
+            app.update(Msg::Logs(0, Ok(vec![])));
+            let screen = render_at(&mut app, w, h);
+            assert!(
+                screen.contains("Stale")
+                    && screen.contains("retry in")
+                    && screen.contains("Meta Pixel")
+            );
+            app.close_history();
+            assert!(app.visible_logs().is_empty());
         }
     }
 

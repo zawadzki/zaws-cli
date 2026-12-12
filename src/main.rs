@@ -1,9 +1,9 @@
 //! zaws: a terminal dashboard for the zawdam.dev portfolio on Cloudflare.
 //!
-//! Four background workers send messages to the screen loop: page probes for production
+//! Background workers send messages to the screen loop: page probes for production
 //! (every 10 minutes) and for staging (every 5 hours), each on its own interval that `p` steps
 //! through, Cloudflare analytics every 60 s and Workers Logs every 30 s. `r` asks all of them to run now.
-//! Only the probes load the site; the other two read Cloudflare's API.
+//! Only probes load the site. Historical queries run on demand on a separate thread.
 
 mod app;
 mod cf;
@@ -84,7 +84,12 @@ fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<Ato
     });
 }
 
-fn spawn_cloud(tx: Sender<Msg>, trigger: Receiver<()>, logs_trigger: Receiver<()>) {
+fn spawn_cloud(
+    tx: Sender<Msg>,
+    trigger: Receiver<()>,
+    logs_trigger: Receiver<()>,
+    queries: Receiver<cf::LogQuery>,
+) {
     thread::spawn(move || {
         let Some(token) = config::token() else {
             let _ = tx.send(Msg::NoCloud(
@@ -99,6 +104,19 @@ fn spawn_cloud(tx: Sender<Msg>, trigger: Receiver<()>, logs_trigger: Receiver<()
                 return;
             }
         };
+
+        let (history_client, history_tx) = (client.clone(), tx.clone());
+        thread::spawn(move || {
+            while let Ok(mut query) = queries.recv() {
+                if let Some(latest) = queries.try_iter().last() {
+                    query = latest;
+                }
+                let result = history_client.history(&query);
+                if history_tx.send(Msg::History(query, result)).is_err() {
+                    break;
+                }
+            }
+        });
 
         let (logs_client, logs_tx) = (client.clone(), tx.clone());
         thread::spawn(move || {
@@ -144,7 +162,8 @@ fn main() -> Result<()> {
     for (i, rx) in [prod_rx, staging_rx].into_iter().enumerate() {
         spawn_health(i, tx.clone(), rx, probe_every[i].clone());
     }
-    spawn_cloud(tx, cloud_rx, logs_rx);
+    let (query_tx, queries) = mpsc::channel();
+    spawn_cloud(tx, cloud_rx, logs_rx, queries);
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
 
     let mut app = App::new();
@@ -153,6 +172,12 @@ fn main() -> Result<()> {
         while !app.quit {
             while let Ok(msg) = rx.try_recv() {
                 app.update(msg);
+            }
+            if let Some(query) = app.pending.take()
+                && query_tx.send(query).is_err()
+            {
+                app.close_history();
+                app.notice = Some(("Cloudflare unavailable".into(), app.tick));
             }
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
             // About ten frames a second keeps the animations smooth and the CPU idle.
@@ -251,8 +276,31 @@ fn handle_key(
         }
         return;
     }
+    if app.time_picker {
+        match code {
+            KeyCode::Esc => app.time_picker = false,
+            KeyCode::Char(range @ ('1' | '2' | '3' | 'd')) => app.run_history(range),
+            _ => {}
+        }
+        return;
+    }
     match code {
         KeyCode::Esc if app.request.is_some() => app.close_request(),
+        KeyCode::Esc if app.history.is_some() => app.close_history(),
+        KeyCode::Char('r') if app.history.is_some() => app.retry_history(),
+        KeyCode::Char('/') if app.history.is_some() => {}
+        KeyCode::Char('t' | 'd')
+            if app.tab == Tab::Logs
+                && app.request.is_none()
+                && app.group.is_none()
+                && app.history.is_none() =>
+        {
+            if code == KeyCode::Char('d') {
+                app.run_history('d');
+            } else {
+                app.time_picker = true;
+            }
+        }
         KeyCode::Char('i' | 'f' | 'p' | '/' | 'n' | 'N') if app.request.is_some() => {}
         KeyCode::Char('i') if app.tab == Tab::Logs => app.inspect_request(),
         KeyCode::Char('c') if app.tab == Tab::Logs => {
@@ -468,6 +516,37 @@ mod tests {
         press(&mut app, KeyCode::Char('i'));
         press(&mut app, KeyCode::Char('e'));
         assert!(app.request.is_none() && app.group.is_none() && app.visible_logs().is_empty());
+    }
+
+    #[test]
+    fn history_ignores_late_results_after_switching_environments() {
+        let mut app = App::new();
+        app.tab = Tab::Logs;
+        app.set_search("failed".into());
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('1'));
+        let first = app.pending.take().unwrap();
+        assert_eq!((first.to - first.from).num_minutes(), 15);
+        assert_eq!(first.text, "failed");
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.history.is_none());
+        for range in ['2', '3'] {
+            press(&mut app, KeyCode::Char('t'));
+            press(&mut app, KeyCode::Char(range));
+            let query = app.pending.take().unwrap();
+            assert_eq!(
+                (query.to - query.from).num_hours(),
+                if range == '2' { 1 } else { 24 }
+            );
+            app.update(Msg::History(first.clone(), Err(anyhow::anyhow!("old"))));
+            assert!(app.history.as_ref().unwrap().loading);
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('e'));
+        }
+        app.update(Msg::NoCloud("No token".into()));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('3'));
+        assert!(app.pending.is_none() && app.history.is_none());
     }
 
     #[test]

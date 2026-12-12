@@ -44,6 +44,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
     draw_header(frame, app, header);
     match app.tab {
+        Tab::Overview if app.deployment.is_some() => draw_deployments(frame, app, body),
         Tab::Overview if app.show_usage => draw_forecast(frame, app, body, Utc::now()),
         Tab::Overview if app.comparison.is_some() => draw_comparison(frame, app, body),
         Tab::Overview => draw_overview(frame, app, body),
@@ -280,11 +281,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     }
     let probe = format!("probe {}", PROBE_STEPS[app.probe_step[app.env]].1);
     let keys: &[(&str, &str)] = match app.tab {
+        Tab::Overview if app.deployment.is_some() => &[
+            ("esc", "back"),
+            ("j/k", "version"),
+            ("enter", "logs"),
+            ("r", "retry"),
+            ("e", "env"),
+        ],
         Tab::Overview if app.show_usage => &[("esc", "back"), ("r", "refresh"), ("?", "help")],
         Tab::Overview if app.comparison.is_some() => {
             &[("esc", "back"), ("j/k", "page"), ("r", "refresh")]
         }
         Tab::Overview => &[
+            ("D", "deploys"),
             ("v", "compare"),
             ("u", "usage"),
             ("e", "env"),
@@ -593,6 +602,172 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         )),
         line2,
     );
+}
+
+fn draw_deployments(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(view) = &app.deployment else { return };
+    let stale = !app
+        .cloud
+        .as_ref()
+        .is_some_and(|c| c.envs[app.env].deployments_ok);
+    let note = if stale {
+        "stale · UTC"
+    } else {
+        "UTC · Enter for logs"
+    };
+    let inner = section(frame, area, "◆", "Deployments", note);
+    let index = app.deployment_index().unwrap_or(0);
+    let count = app.deployments().len().min(5);
+    let visible = count.min(usize::from(inner.height.saturating_sub(9).max(1)));
+    let skip = (index + 1).saturating_sub(visible);
+    let mut lines = Vec::new();
+    for (i, d) in app
+        .deployments()
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .take(visible)
+    {
+        let marker = if index == i { "›" } else { " " };
+        let version = d.version.chars().take(8).collect::<String>();
+        let split = if d.split { "split · " } else { "" };
+        let row = Line::from(format!(
+            "{marker} {}/{count}  {}  {version}  {split}{}",
+            i + 1,
+            d.when.format("%m-%d %H:%M"),
+            d.source
+        ));
+        lines.push(if index == i {
+            row.bg(SURFACE).fg(TEXT)
+        } else {
+            row.fg(SUBTEXT)
+        });
+    }
+    if inner.height >= 18 {
+        lines.push(Line::raw(""));
+    }
+    match view.windows {
+        Err(why) => lines.push(Line::from(format!("Insufficient data · {why}")).fg(YELLOW)),
+        Ok(w) => {
+            let time = |t: DateTime<Utc>| t.format("%H:%M").to_string();
+            lines.push(
+                Line::from(format!(
+                    "{} min · {}–{} vs {}–{}",
+                    (w.before.1 - w.before.0).num_minutes(),
+                    time(w.before.0),
+                    time(w.before.1),
+                    time(w.after.0),
+                    time(w.after.1)
+                ))
+                .fg(MAUVE),
+            );
+            match &view.report {
+                None => lines.push(Line::from("Loading comparison…").fg(OVERLAY)),
+                Some(Err(err)) => lines.push(Line::from(format!("Unavailable · {err}")).fg(PEACH)),
+                Some(Ok(report)) => {
+                    append_deployment_metrics(
+                        &mut lines,
+                        report,
+                        inner.width,
+                        app.deploy_min,
+                        stale,
+                    );
+                }
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn append_deployment_metrics(
+    lines: &mut Vec<Line<'static>>,
+    report: &crate::deployment::Report,
+    available: u16,
+    minimum: u64,
+    stale: bool,
+) {
+    let width = usize::from(available.saturating_sub(14) / 2).min(20);
+    let row = |label: &str, a: String, b: String| {
+        Line::from(format!("{label:<14}{a:>width$}{b:>width$}"))
+    };
+    let a = &report.before;
+    let b = &report.after;
+    let num = |n: Option<f64>| n.map(short).unwrap_or_else(|| "–".into());
+    let rate = |n: Option<f64>| {
+        n.map(|v| format!("{:.2}%", 100.0 * v))
+            .unwrap_or_else(|| "–".into())
+    };
+    let ms = |n: Option<f64>| n.map(|v| format!("{v:.2}")).unwrap_or_else(|| "–".into());
+    lines.push(row("Estimates", "Before".into(), "After".into()).fg(SKY));
+    lines.push(row("Requests", num(a.requests), num(b.requests)));
+    lines.push(row(
+        "Error rate",
+        rate(a.error_rate()),
+        rate(b.error_rate()),
+    ));
+    lines.push(row("CPU p50 ms", ms(a.p50_ms), ms(b.p50_ms)));
+    lines.push(row("CPU p99 ms", ms(a.p99_ms), ms(b.p99_ms)));
+    let hits = |s: &crate::deployment::Sample| {
+        if s.recorded > 0 {
+            format!(
+                "{:.0}% ({})",
+                100.0 * s.hits as f64 / s.recorded as f64,
+                s.recorded
+            )
+        } else {
+            "–".into()
+        }
+    };
+    if let Ok([first, last]) = &report.samples {
+        lines.push(row("Cache (logs)", hits(first), hits(last)));
+    }
+    let enough = !stale && report.enough(minimum);
+    if !enough {
+        let reason = if stale {
+            "stale deployments".into()
+        } else {
+            format!("need {} requests each", minimum)
+        };
+        lines.push(Line::from(format!("Insufficient data · {reason}")).fg(YELLOW));
+    } else {
+        let warnings = report.warnings(minimum);
+        if !warnings.is_empty() {
+            lines.push(
+                Line::from(format!("Possible regression · {}", warnings.join(", "))).fg(PEACH),
+            );
+        } else if a.error_rate().is_none()
+            || b.error_rate().is_none()
+            || a.p99_ms.is_none()
+            || b.p99_ms.is_none()
+        {
+            lines.push(Line::from("Insufficient data for some metrics").fg(YELLOW));
+        } else {
+            lines.push(Line::from("No warning thresholds crossed").fg(SUBTEXT));
+        }
+    }
+    match &report.samples {
+        Err(err) => lines.push(Line::from(format!("Logs unavailable · {err}")).fg(OVERLAY)),
+        Ok([first, last]) if first.events == 0 || last.events == 0 => {
+            lines.push(Line::from("Insufficient logs for exceptions").fg(OVERLAY))
+        }
+        Ok([first, last]) if enough => {
+            let new = last
+                .exceptions
+                .difference(&first.exceptions)
+                .collect::<Vec<_>>();
+            if let Some(message) = new.first() {
+                lines.push(
+                    Line::from(format!("New exceptions ({}) · {message}", new.len())).fg(PEACH),
+                );
+                for message in new.iter().skip(1) {
+                    lines.push(Line::from(format!("  {message}")).fg(PEACH));
+                }
+            } else {
+                lines.push(Line::from("No new exceptions observed in logs").fg(OVERLAY));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn draw_comparison(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1448,8 +1623,11 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!("{filter} · with our probes")
     };
-    let span = if app.history.is_some() {
-        "Cloudflare query".into()
+    let span = if let Some(view) = &app.history {
+        view.query.version.as_ref().map_or_else(
+            || "Cloudflare query".into(),
+            |v| format!("version {}", v.chars().take(8).collect::<String>()),
+        )
     } else {
         log_span(app)
     };
@@ -1581,6 +1759,9 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         key("j/k, Enter", "Overview: select an error group and open its logs"),
         key("1 / 2", "Overview / Logs (tab switches)"),
         key("e", "Production / staging"),
+        key("D", "Overview: compare deployments · j/k selects · Enter opens logs"),
+        muted("  r reruns the comparison. ◆ marks a rollout hour in Traffic.").into(),
+        muted(format!("  Warnings require {} requests per side (ZAWS_DEPLOY_MIN_REQUESTS).",app.deploy_min)).into(),
         key("u", "Overview: account usage and UTC month-end forecast"),
         muted("  After 24 h, → estimates month-end usage at the observed rate.").into(),
         muted("  + shows projected excess units. Storage is a snapshot.").into(),
@@ -1913,6 +2094,67 @@ mod tests {
         assert!(!render(&mut app).contains("Quit zaws-cli?"));
         app.confirm_quit = true;
         assert!(render(&mut app).contains("Quit zaws-cli?"));
+    }
+
+    #[test]
+    fn deployment_view_handles_small_screens_stale_data_and_missing_tokens() {
+        use crate::deployment::{Metrics, Report, Sample};
+        let mut app = sample();
+        app.deploy_min = 100;
+        let now = Utc::now();
+        let stats = &mut app.cloud.as_mut().unwrap().envs[0];
+        stats.deployments.extend((1..6).map(|i| Deploy {
+            when: now - chrono::Duration::hours(i * 3),
+            version: format!("older-{i}"),
+            ..Default::default()
+        }));
+        assert!(render(&mut app).matches('◆').count() > 1);
+        app.select_deployment(0);
+        let a = Sample {
+            events: 120,
+            ..Default::default()
+        };
+        let b = Sample {
+            events: 130,
+            exceptions: ["new failure".into()].into(),
+            ..Default::default()
+        };
+        let metrics = |errors| Metrics {
+            requests: Some(120.0),
+            errors: Some(errors),
+            p50_ms: Some(1.0),
+            p99_ms: Some(2.0),
+        };
+        app.deployment.as_mut().unwrap().report = Some(Ok(Box::new(Report {
+            before: metrics(0.0),
+            after: metrics(5.0),
+            samples: Ok([a, b]),
+        })));
+        for (width, height) in [(52, 16), (130, 42)] {
+            let screen = render_at(&mut app, width, height);
+            for expected in [
+                "1/5",
+                "CPU p99",
+                "4.17%",
+                "Possible regression",
+                "New exceptions (1)",
+                "new failure",
+            ] {
+                assert!(screen.contains(expected), "{expected} missing in {screen}");
+            }
+            assert!(!screen.contains("older-5"));
+        }
+        app.update(failed_refresh());
+        let stale = render(&mut app);
+        assert!(
+            stale.contains("stale deployments")
+                && !stale.contains("Possible regression")
+                && !stale.contains("New exceptions")
+        );
+        let mut app = App::new();
+        app.update(Msg::NoCloud("No token".into()));
+        app.select_deployment(0);
+        assert!(app.deployment.is_none() && render(&mut app).contains("No token"));
     }
 
     #[test]

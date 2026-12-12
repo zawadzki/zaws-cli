@@ -9,6 +9,7 @@ mod app;
 mod cf;
 mod config;
 mod content;
+mod deployment;
 mod export;
 mod health;
 mod logo;
@@ -87,11 +88,18 @@ fn spawn_health(i: usize, tx: Sender<Msg>, trigger: Receiver<()>, every: Arc<Ato
     });
 }
 
+struct CompareQuery {
+    env: usize,
+    generation: u64,
+    windows: deployment::Windows,
+}
+
 fn spawn_cloud(
     tx: Sender<Msg>,
     trigger: Receiver<()>,
     logs_trigger: Receiver<()>,
     queries: Receiver<cf::LogQuery>,
+    comparisons: Receiver<CompareQuery>,
 ) {
     thread::spawn(move || {
         let Some(token) = config::token() else {
@@ -107,6 +115,23 @@ fn spawn_cloud(
                 return;
             }
         };
+
+        let (compare_client, compare_tx) = (client.clone(), tx.clone());
+        thread::spawn(move || {
+            while let Ok(first) = comparisons.recv() {
+                let query = comparisons.try_iter().last().unwrap_or(first);
+                let result = compare_client
+                    .compare(query.env, query.windows)
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+                if compare_tx
+                    .send(Msg::Comparison(query.generation, result))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
 
         let (history_client, history_tx) = (client.clone(), tx.clone());
         thread::spawn(move || {
@@ -166,7 +191,8 @@ fn main() -> Result<()> {
         spawn_health(i, tx.clone(), rx, probe_every[i].clone());
     }
     let (query_tx, queries) = mpsc::channel();
-    spawn_cloud(tx, cloud_rx, logs_rx, queries);
+    let (compare_tx, comparisons) = mpsc::channel();
+    spawn_cloud(tx, cloud_rx, logs_rx, queries, comparisons);
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
 
     let mut app = App::new();
@@ -175,6 +201,19 @@ fn main() -> Result<()> {
         while !app.quit {
             while let Ok(msg) = rx.try_recv() {
                 app.update(msg);
+            }
+            if let Some(view) = &mut app.deployment
+                && std::mem::take(&mut view.pending)
+                && let Ok(windows) = view.windows
+                && compare_tx
+                    .send(CompareQuery {
+                        env: app.env,
+                        generation: view.generation,
+                        windows,
+                    })
+                    .is_err()
+            {
+                view.report = Some(Err("Cloudflare unavailable".into()));
             }
             if let Some(query) = app.pending.take()
                 && query_tx.send(query).is_err()
@@ -245,6 +284,30 @@ fn handle_key(
     if app.confirm_quit {
         app.confirm_quit = false;
         app.quit = matches!(code, KeyCode::Char('y') | KeyCode::Enter);
+        return;
+    }
+    if app.tab == Tab::Overview
+        && let Some(index) = app.deployment_index()
+        && !matches!(code, KeyCode::Char('?' | 'q'))
+    {
+        match code {
+            KeyCode::Esc | KeyCode::Char('D' | '1') => app.deployment = None,
+            KeyCode::Char('j') | KeyCode::Down if index + 1 < app.deployments().len().min(5) => {
+                app.select_deployment(index + 1)
+            }
+            KeyCode::Char('k') | KeyCode::Up if index > 0 => app.select_deployment(index - 1),
+            KeyCode::Char('r') => app.select_deployment(index),
+            KeyCode::Enter => app.open_version_logs(),
+            KeyCode::Char('e') => {
+                app.switch_environment();
+                app.select_deployment(0);
+            }
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('2') => {
+                app.deployment = None;
+                app.tab = Tab::Logs;
+            }
+            _ => {}
+        }
         return;
     }
     if app.show_usage && !matches!(code, KeyCode::Char('?' | 'r' | 'q')) {
@@ -326,6 +389,7 @@ fn handle_key(
         return;
     }
     match code {
+        KeyCode::Char('D') if app.tab == Tab::Overview => app.select_deployment(0),
         KeyCode::Char('u') if app.tab == Tab::Overview => app.show_usage = true,
         KeyCode::Char('v') if app.tab == Tab::Overview => {
             app.comparison = Some(ratatui::widgets::TableState::new().with_selected(Some(0)));
@@ -644,6 +708,50 @@ mod tests {
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Char('e'));
         assert!(app.paused.is_none() && !app.follow && app.visible_logs().is_empty());
+    }
+
+    #[test]
+    fn version_logs_keep_full_ids_and_restore_filters() {
+        let mut app = App::new();
+        app.search = "old".into();
+        app.errors_only = true;
+        let mut cloud = cf::Cloud::default();
+        let now = chrono::Utc::now();
+        cloud.envs[0].deployments_ok = true;
+        cloud.envs[0].deployments = (1..=6)
+            .map(|i| cf::Deploy {
+                when: now - chrono::Duration::hours(i),
+                version: format!("version-{i}-full"),
+                ..Default::default()
+            })
+            .collect();
+        app.update(Msg::Cloud(Box::new(cloud)));
+        press(&mut app, KeyCode::Char('D'));
+        let first = app.deployment.as_ref().unwrap().generation;
+        press(&mut app, KeyCode::Down);
+        app.update(Msg::Comparison(first, Err("late".into())));
+        assert!(app.deployment.as_ref().unwrap().report.is_none());
+        press(&mut app, KeyCode::Enter);
+        let query = app.pending.take().unwrap();
+        assert_eq!(query.version.as_deref(), Some("version-2-full"));
+        assert_eq!(query.from, now - chrono::Duration::hours(2));
+        assert!(query.to < now - chrono::Duration::hours(1));
+        assert!(
+            app.tab == Tab::Logs && query.text.is_empty() && !app.errors_only && !app.hide_probes
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            app.tab == Tab::Overview && app.errors_only && app.hide_probes && app.search == "old"
+        );
+        assert_eq!(app.deployment_index(), Some(1));
+        for _ in 0..6 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.deployment_index(), Some(4));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.deployment.is_none() && app.env == 1);
+        press(&mut app, KeyCode::Char('D'));
+        assert!(app.deployment.is_none());
     }
 
     #[test]

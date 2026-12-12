@@ -5,10 +5,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use chrono::{DateTime, Utc};
 use ratatui::widgets::TableState;
 
+use crate::cf::Deploy;
 use crate::cf::{Cloud, EnvStats, LogEvent, LogPage, LogQuery, Month, RateLimit};
 use crate::config::{
     CHECKS, ENVS, ERROR_SHARE, INCLUDED_D1_STORAGE_BYTES, PROBE_USER_AGENT, SLOW_MS,
 };
+use crate::deployment::{Report, Windows};
 use crate::health::{Cache, Probe};
 
 pub const HISTORY: usize = 60;
@@ -17,6 +19,7 @@ pub enum Msg {
     /// One probe's result: environment, check index, probe.
     Health(usize, usize, Probe),
     Cloud(Box<Cloud>),
+    Comparison(u64, Result<Box<Report>, String>),
     History(LogQuery, anyhow::Result<LogPage>),
     Logs(usize, Result<Vec<LogEvent>, String>),
     /// A worker started (true) or finished (false) a round, for the spinner.
@@ -57,7 +60,16 @@ pub struct RequestView {
     origin: serde_json::Value,
 }
 
+pub struct DeploymentView {
+    pub selected: Deploy,
+    pub windows: Result<Windows, &'static str>,
+    pub generation: u64,
+    pub pending: bool,
+    pub report: Option<Result<Box<Report>, String>>,
+}
+
 pub struct HistoryView {
+    saved_filters: Option<(String, bool, bool)>,
     pub query: LogQuery,
     pub page: Option<LogPage>,
     pub error: Option<String>,
@@ -73,6 +85,8 @@ pub struct App {
     pub probe_step: [usize; 2],
     pub comparison: Option<TableState>,
     pub show_usage: bool,
+    pub deployment: Option<DeploymentView>,
+    pub deploy_min: u64,
     pub help: bool,
     /// `esc` asks before quitting.
     pub confirm_quit: bool,
@@ -132,6 +146,8 @@ impl App {
             }),
             comparison: None,
             show_usage: false,
+            deployment: None,
+            deploy_min: crate::config::deploy_min_requests(),
             help: false,
             confirm_quit: false,
             tick: 0,
@@ -226,6 +242,17 @@ impl App {
                     self.cloud_at = Some(Utc::now());
                 }
                 self.cloud = Some(new);
+                if self.deployment.is_some() && self.deployment_index().is_none() {
+                    self.deployment = None;
+                    self.notice = Some(("Deployment left the latest five".into(), self.tick));
+                }
+            }
+            Msg::Comparison(generation, report) => {
+                if let Some(view) = &mut self.deployment
+                    && view.generation == generation
+                {
+                    view.report = Some(report);
+                }
             }
             Msg::History(query, result) => {
                 if query.env != self.env
@@ -321,6 +348,7 @@ impl App {
     }
 
     pub fn switch_environment(&mut self) {
+        self.deployment = None;
         let tab = self.tab;
         self.leave_logs();
         self.tab = tab;
@@ -343,6 +371,63 @@ impl App {
             search: std::mem::take(&mut self.search),
         });
         self.log_table.select(Some(0));
+        self.tab = Tab::Logs;
+    }
+
+    pub fn deployments(&self) -> &[Deploy] {
+        self.cloud
+            .as_ref()
+            .map_or(&[], |c| c.envs[self.env].deployments.as_slice())
+    }
+
+    pub fn deployment_index(&self) -> Option<usize> {
+        let selected = &self.deployment.as_ref()?.selected;
+        self.deployments()
+            .iter()
+            .take(5)
+            .position(|d| d == selected)
+    }
+
+    pub fn select_deployment(&mut self, index: usize) {
+        let list = self.deployments();
+        if list.is_empty() {
+            self.notice = Some((
+                self.no_cloud
+                    .clone()
+                    .unwrap_or_else(|| "No deployments available".into()),
+                self.tick,
+            ));
+            return;
+        }
+        let index = index.min(list.len().min(5) - 1);
+        let selected = list[index].clone();
+        let windows = Windows::new(list, index, Utc::now());
+        self.generation += 1;
+        self.deployment = Some(DeploymentView {
+            selected,
+            windows,
+            generation: self.generation,
+            pending: windows.is_ok(),
+            report: None,
+        });
+    }
+
+    pub fn open_version_logs(&mut self) {
+        let Some(index) = self.deployment_index() else {
+            return;
+        };
+        let list = self.deployments();
+        let from = list[index].when;
+        let to = list[..index]
+            .iter()
+            .rev()
+            .find(|d| d.when > from)
+            .map_or_else(Utc::now, |d| d.when - chrono::Duration::milliseconds(1));
+        if to <= from {
+            return;
+        }
+        let version = list[index].version.clone();
+        self.start_history(from, to, Some(version));
         self.tab = Tab::Logs;
     }
 
@@ -371,7 +456,21 @@ impl App {
             }
             _ => return,
         };
+        self.start_history(from, to, None);
+    }
+
+    fn start_history(&mut self, from: DateTime<Utc>, to: DateTime<Utc>, version: Option<String>) {
         let origin = self.selected_event().map(|e| e.raw.clone());
+        let saved_filters = version.as_ref().map(|_| {
+            let filters = (
+                std::mem::take(&mut self.search),
+                self.errors_only,
+                self.hide_probes,
+            );
+            self.errors_only = false;
+            self.hide_probes = false;
+            filters
+        });
         self.generation += 1;
         let query = LogQuery {
             env: self.env,
@@ -379,9 +478,11 @@ impl App {
             from,
             to,
             text: self.search.clone(),
+            version,
         };
         self.pending = Some(query.clone());
         self.history = Some(HistoryView {
+            saved_filters,
             query,
             page: None,
             error: None,
@@ -407,6 +508,12 @@ impl App {
     pub fn close_history(&mut self) {
         self.pending = None;
         if let Some(view) = self.history.take() {
+            if let Some((search, errors, probes)) = view.saved_filters {
+                self.search = search;
+                self.errors_only = errors;
+                self.hide_probes = probes;
+                self.tab = Tab::Overview;
+            }
             self.log_table.select(Some(0));
             if let Some(raw) = view.origin {
                 self.restore_selection(&raw);

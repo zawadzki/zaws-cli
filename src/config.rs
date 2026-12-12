@@ -65,6 +65,15 @@ pub const PROBE_STEPS: [(u64, &str); 5] = [
 /// less than 24 hours, and the titles then say so.
 pub const LOG_LIMIT: usize = 500;
 
+/// Minimum requests on each side of a deployment before warning.
+pub fn deploy_min_requests() -> u64 {
+    std::env::var("ZAWS_DEPLOY_MIN_REQUESTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(100)
+}
+
 /// A share of failed requests above this lowers health and reddens a Traffic hour.
 pub const ERROR_SHARE: f64 = 0.01;
 

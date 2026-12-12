@@ -8,6 +8,7 @@ use chrono::{DateTime, Datelike, Duration as Span, Timelike, Utc};
 use serde_json::{Value, json};
 
 use crate::config::{ENVS, LOG_LIMIT};
+use crate::deployment::{Report, Windows};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 
@@ -457,8 +458,40 @@ impl Client {
         Self::unwrap("Workers Logs", response.body_mut().read_json()?)
     }
 
+    pub fn compare(&self, env: usize, windows: Windows) -> Result<Report> {
+        let script = ENVS[env].script;
+        let query = r#"
+          query ($account: string!, $script: string!, $a: string!, $b: string!, $c: string!, $d: string!) {
+            viewer { accounts(filter: { accountTag: $account }) {
+              before: workersInvocationsAdaptive(limit: 1, filter: { scriptName: $script, datetime_geq: $a, datetime_lt: $b }) {
+                sum { requests errors }
+                quantiles { cpuTimeP50 cpuTimeP99 }
+              }
+              after: workersInvocationsAdaptive(limit: 1, filter: { scriptName: $script, datetime_geq: $c, datetime_lt: $d }) {
+                sum { requests errors }
+                quantiles { cpuTimeP50 cpuTimeP99 }
+              }
+            } }
+          }"#;
+        let data = self.graphql(
+            query,
+            json!({"account":self.account,"script":script,
+            "a":windows.before.0.to_rfc3339(),"b":windows.before.1.to_rfc3339(),
+            "c":windows.after.0.to_rfc3339(),"d":windows.after.1.to_rfc3339()}),
+        )?;
+        let body = log_body(script, windows.before.0, windows.after.1, "");
+        let logs = collect_pages(body, HISTORY_PAGES, |body| self.log_page(body))
+            .map_err(|e| e.to_string());
+        Ok(Report::new(&data, windows, logs))
+    }
+
     pub fn history(&self, query: &LogQuery) -> Result<LogPage> {
-        let body = log_body(ENVS[query.env].script, query.from, query.to, &query.text);
+        let mut body = log_body(ENVS[query.env].script, query.from, query.to, &query.text);
+        if let Some(version) = &query.version {
+            body["parameters"]["filters"].as_array_mut().unwrap().push(json!({
+                "key":"$workers.scriptVersion.id","operation":"eq","type":"string","value":version
+            }));
+        }
         collect_pages(body, HISTORY_PAGES, |body| self.log_page(body))
     }
 }
@@ -482,6 +515,7 @@ pub struct LogQuery {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
     pub text: String,
+    pub version: Option<String>,
 }
 
 pub struct LogPage {
@@ -614,6 +648,47 @@ mod tests {
         assert!(result.limited);
         assert_eq!(calls, 2);
         assert_eq!(result.events.len(), LOG_LIMIT);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_deployment_queries() -> Result<()> {
+        let client = Client::new(
+            crate::config::token().context("missing Cloudflare token")?,
+            crate::config::account_id(),
+        )?;
+        let list = client.deployments(ENVS[0].script)?;
+        let now = Utc::now();
+        let latest = list.first().context("no production deployment")?;
+        let page = client.history(&LogQuery {
+            env: 0,
+            generation: 0,
+            from: latest.when.max(now - Span::hours(1)),
+            to: now,
+            text: String::new(),
+            version: Some(latest.version.clone()),
+        })?;
+        assert!(
+            page.events
+                .iter()
+                .all(|e| e.raw["$workers"]["scriptVersion"]["id"] == latest.version)
+        );
+        let windows = (0..5)
+            .find_map(|i| Windows::new(&list, i, now).ok())
+            .context("no comparable deployment")?;
+        let report = client.compare(0, windows)?;
+        println!(
+            "Version filter returned events: {}. Request counts available: {} / {}. CPU available: {} / {}.",
+            !page.events.is_empty(),
+            report.before.requests.is_some(),
+            report.after.requests.is_some(),
+            report.before.p99_ms.is_some(),
+            report.after.p99_ms.is_some()
+        );
+        if let Err(why) = report.samples {
+            println!("Log detail unavailable: {why}");
+        }
+        Ok(())
     }
 
     #[test]

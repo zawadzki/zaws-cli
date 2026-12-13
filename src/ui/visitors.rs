@@ -106,6 +106,7 @@ pub(super) fn draw(
         .collect();
     let title = match origins.len() {
         0 => "Visitors".into(),
+        1 => format!("Visitors · 1 country · {}", top.join(" · ")),
         n => format!("Visitors · {n} countries · {}", top.join(" · ")),
     };
     let block = panel(&fit(&title, (area.width as usize).saturating_sub(6)), "◍");
@@ -124,7 +125,7 @@ pub(super) fn draw(
     labels(frame.buffer_mut(), inner, &arcs, local, pixels);
 }
 
-/// Maps degrees into a w × h box: centred with the world's proportions when `locked` (pixels),
+/// Maps degrees into a w × h box: centred near the world's proportions when `locked` (pixels),
 /// stretched to fill like the braille canvas otherwise.
 struct Projection {
     kx: f64,
@@ -136,8 +137,9 @@ struct Projection {
 impl Projection {
     fn fit(w: f64, h: f64, locked: bool) -> Self {
         let (kx, ky) = (w / 360.0, h / (NORTH - SOUTH));
+        // Locked, a wide panel may still stretch the world sideways a little, to use its width.
         let (kx, ky) = if locked {
-            (kx.min(ky), kx.min(ky))
+            (kx.min(ky * 1.4), ky.min(kx))
         } else {
             (kx, ky)
         };

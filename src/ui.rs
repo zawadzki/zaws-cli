@@ -718,6 +718,19 @@ fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Co
         }
         other => other,
     };
+    let painted = crate::kitty::paint(3, area, |px| {
+        let (w, h) = (px.w, px.h);
+        for (i, p) in logo.pixels(app.tick, w, h).into_iter().enumerate() {
+            if let Some((coverage, shade, part)) = p {
+                let base = if part == Part::Z { z } else { border };
+                let color = crate::kitty::rgb(dim(base, shade));
+                px.blend((i % w) as i64, (i / w) as i64, color, f64::from(coverage));
+            }
+        }
+    });
+    if painted {
+        return;
+    }
     let lines: Vec<Line> = logo
         .render(app.tick, area.width as usize, area.height as usize)
         .into_iter()
@@ -1945,7 +1958,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         area
     };
-    let [list, detail] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(area);
+    let [list, map] = Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
     let filter = if app.errors_only {
         "errors only"
     } else {
@@ -2020,7 +2033,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         let inner = block.inner(list);
         frame.render_widget(block, list);
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
-        frame.render_widget(panel("Details", "›"), detail);
+        visitors::draw(frame, &[], 0, tick, map);
         return;
     }
     let rows: Vec<Row> = events
@@ -2058,24 +2071,9 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         block
             .title_bottom(Line::from(muted(format!(" {}/{count} ", selected + 1))).right_aligned()),
     );
-    // The map wants about four columns per row to keep the world's shape; it leaves Details at least half.
-    let map_width = Some((detail.height * 4).min(detail.width / 2)).filter(|&w| w >= 30);
-    let map_width = map_width.unwrap_or(0);
-    let [detail, map] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(map_width)]).areas(detail);
-    if map_width > 0 {
-        visitors::draw(frame, &events, selected, tick, map);
-    }
+    // Enter shows the selected event in full, so the map takes the whole lower half.
+    visitors::draw(frame, &events, selected, tick, map);
     frame.render_stateful_widget(table, list, &mut app.log_table);
-
-    let detail_block = panel("Details", "›").padding(Padding::horizontal(1));
-    let inner = detail_block.inner(detail);
-    frame.render_widget(detail_block, detail);
-    frame.render_widget(
-        Paragraph::new(Text::from(app.selected_json().unwrap_or_default()).fg(SUBTEXT))
-            .wrap(Wrap { trim: false }),
-        inner,
-    );
 }
 
 /// Traffic in pixels: smooth lines over a fading fill, requests in blue and errors in red, a
@@ -2794,12 +2792,12 @@ pub mod tests {
     }
 
     #[test]
-    fn logs_tab_lists_events_with_details() {
+    fn logs_tab_lists_events_with_the_visitor_map() {
         let mut app = sample();
         app.tab = Tab::Logs;
         app.errors_only = true;
         let screen = render(&mut app);
-        assert!(screen.contains("1/1") && screen.contains("\"trigger\": \"GET /admin\""));
+        assert!(screen.contains("1/1") && screen.contains("Visitors · 1 country · US 1"));
     }
 
     #[test]

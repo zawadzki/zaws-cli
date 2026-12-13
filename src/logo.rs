@@ -119,14 +119,53 @@ impl Logo {
         // The strokes are thin, so each cell is sampled at 2×2 points; a partly covered cell
         // draws dimmer instead of dropping out, which keeps the lines whole while turning.
         const SUB: usize = 2;
-        let (w, h) = (width * SUB, height * SUB);
+        let w = width * SUB;
+        // Character cells are about twice as tall as wide, so x is stretched to keep the shape.
+        let hits = self.raster(tick, w, height * SUB, 2.0);
+        (0..height)
+            .map(|cy| {
+                (0..width)
+                    .map(|cx| {
+                        let samples: Vec<(f32, Part)> = (0..SUB * SUB)
+                            .filter_map(|k| hits[(cy * SUB + k / SUB) * w + cx * SUB + k % SUB])
+                            .collect();
+                        let (coverage, shade, part) = blend(&samples, SUB * SUB)?;
+                        let level = shade * (0.45 + 0.55 * coverage);
+                        let glyph = RAMP[((level * (RAMP.len() - 1) as f32).round() as usize)
+                            .min(RAMP.len() - 1)];
+                        Some((glyph, level, part))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Frame `tick` as `width` × `height` pixels, each (coverage 0–1, shade 0–1, part), from 2×2
+    /// samples a pixel so the edges are smooth.
+    pub fn pixels(&self, tick: u64, width: usize, height: usize) -> Vec<Option<(f32, f32, Part)>> {
+        let w = width * 2;
+        let hits = self.raster(tick, w, height * 2, 1.0);
+        (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width * 2, i / width * 2);
+                let samples: Vec<(f32, Part)> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .filter_map(|(dx, dy)| hits[(y + dy) * w + x + dx])
+                    .collect();
+                blend(&samples, 4)
+            })
+            .collect()
+    }
+
+    /// The nearest surface's shade and part at each of `w` × `h` sample points; `stretch` widens
+    /// x for grids whose cells aren't square.
+    fn raster(&self, tick: u64, w: usize, h: usize, stretch: f32) -> Vec<Option<(f32, Part)>> {
         let mut hits: Vec<Option<(f32, Part)>> = vec![None; w * h];
         let mut depth = vec![f32::MIN; w * h];
         let t = tick as f32;
         let (spin, tumble, tilt) = (t * 0.05, t * 0.07, 0.25);
-        // Character cells are about twice as tall as wide, so x is stretched to keep the shape.
         // The border is 3.7 units across; this leaves a small margin around it.
-        let unit = (w as f32 / 2.0).min(h as f32) / 3.9;
+        let unit = (w as f32 / stretch).min(h as f32) / 3.9;
         let light = normalize([-0.5, 0.6, 0.8]);
 
         for (model, part) in [(&self.border, Part::Border), (&self.z, Part::Z)] {
@@ -143,7 +182,7 @@ impl Logo {
                 .min(1.0);
                 let s = v.map(|p| {
                     [
-                        w as f32 / 2.0 + p[0] * unit * 2.0,
+                        w as f32 / 2.0 + p[0] * unit * stretch,
                         h as f32 / 2.0 - p[1] * unit,
                         p[2],
                     ]
@@ -193,33 +232,22 @@ impl Logo {
                 }
             }
         }
-
-        (0..height)
-            .map(|cy| {
-                (0..width)
-                    .map(|cx| {
-                        let samples: Vec<(f32, Part)> = (0..SUB * SUB)
-                            .filter_map(|k| hits[(cy * SUB + k / SUB) * w + cx * SUB + k % SUB])
-                            .collect();
-                        let first = samples.first()?;
-                        let coverage = samples.len() as f32 / (SUB * SUB) as f32;
-                        let shade = samples.iter().map(|s| s.0).sum::<f32>() / samples.len() as f32;
-                        let level = shade * (0.45 + 0.55 * coverage);
-                        let glyph = RAMP[((level * (RAMP.len() - 1) as f32).round() as usize)
-                            .min(RAMP.len() - 1)];
-                        // The part most of the samples show colours the cell.
-                        let z = samples.iter().filter(|s| s.1 == Part::Z).count();
-                        let part = if z * 2 >= samples.len() {
-                            Part::Z
-                        } else {
-                            first.1
-                        };
-                        Some((glyph, level, part))
-                    })
-                    .collect()
-            })
-            .collect()
+        hits
     }
+}
+
+/// Samples of one cell or pixel as (coverage, average shade, the part most of them show).
+fn blend(samples: &[(f32, Part)], of: usize) -> Option<(f32, f32, Part)> {
+    let first = samples.first()?;
+    let coverage = samples.len() as f32 / of as f32;
+    let shade = samples.iter().map(|s| s.0).sum::<f32>() / samples.len() as f32;
+    let z = samples.iter().filter(|s| s.1 == Part::Z).count();
+    let part = if z * 2 >= samples.len() {
+        Part::Z
+    } else {
+        first.1
+    };
+    Some((coverage, shade, part))
 }
 
 #[cfg(test)]
@@ -255,5 +283,15 @@ mod tests {
                 .any(|c| c.2 == Part::Border)
         );
         assert!(frame.iter().flatten().flatten().any(|c| c.2 == Part::Z));
+    }
+
+    #[test]
+    fn the_pixel_logo_covers_the_middle_and_not_the_corners() {
+        let pixels = Logo::new().unwrap().pixels(0, 120, 120);
+        assert!(pixels[0].is_none() && pixels[120 * 120 - 1].is_none());
+        let drawn = pixels.iter().flatten().count();
+        assert!(drawn > 1000, "{drawn}");
+        assert!(pixels.iter().flatten().any(|p| p.2 == Part::Border));
+        assert!(pixels.iter().flatten().any(|p| p.2 == Part::Z));
     }
 }

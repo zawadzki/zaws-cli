@@ -371,7 +371,10 @@ pub fn load(base: &Value, mut fetch: impl FnMut(Value) -> Result<Value>) -> Resu
         .as_array_mut()
         .unwrap()
         .push(json!({"kind":"group","filterCombination":"or","filters":[
-            {"key":"$workers.outcome","operation":"neq","type":"string","value":"ok"},
+            {"kind":"group","filterCombination":"and","filters":[
+                {"key":"$workers.outcome","operation":"neq","type":"string","value":"ok"},
+                {"key":"$workers.outcome","operation":"neq","type":"string","value":"canceled"}
+            ]},
             {"key":"$workers.event.response.status","operation":"gte","type":"number","value":500}
         ]}));
     let errors = fetch(failures).and_then(|r| counts(&r, false));

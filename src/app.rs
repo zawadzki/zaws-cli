@@ -1024,13 +1024,24 @@ pub fn is_error(event: &LogEvent) -> bool {
     matches!(event.level.as_str(), "error" | "fatal")
         || event.raw["$workers"]["outcome"]
             .as_str()
-            .is_some_and(|o| o != "ok")
+            // "canceled" means the client hung up, not that the Worker failed
+            .is_some_and(|o| !matches!(o, "ok" | "canceled"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn canceled_request_is_not_an_error() {
+        let event = |outcome: &str| {
+            LogEvent::from(&json!({"$metadata":{"level":"info"},"$workers":{"outcome":outcome}}))
+        };
+        assert!(!is_error(&event("canceled")));
+        assert!(!is_error(&event("ok")));
+        assert!(is_error(&event("exception")));
+    }
 
     #[test]
     fn late_deployment_invalidates_overlapping_comparison() {

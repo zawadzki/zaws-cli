@@ -85,18 +85,31 @@ pub fn sample() -> App {
         d1_ok: true,
         month_ok: true,
     })));
-    let event = |level: &str, trigger: &str, message: &str| LogEvent {
+    let event = |level: &str,
+                 trigger: &str,
+                 message: &str,
+                 (lat, lon, country): (&str, &str, &str)| LogEvent {
         time: Some(Utc::now()),
         level: level.into(),
         trigger: trigger.into(),
         message: message.into(),
-        raw: json!({ "$metadata": { "level": level, "message": message, "trigger": trigger } }),
+        raw: json!({
+            "$metadata": { "level": level, "message": message, "trigger": trigger },
+            "$workers": { "event": { "request": { "cf": { "latitude": lat, "longitude": lon, "country": country } } } },
+        }),
     };
     app.update(Msg::Logs(
         0,
         Ok(vec![
-            event("error", "GET /admin", "Meta Pixel statistics failed"),
-            event("info", "GET /", "ok"),
+            event(
+                "error",
+                "GET /admin",
+                "Meta Pixel statistics failed",
+                ("37.77", "-122.42", "US"),
+            ),
+            event("info", "GET /", "ok", ("35.68", "139.69", "JP")),
+            event("info", "GET /blog", "ok", ("-23.55", "-46.63", "BR")),
+            event("info", "GET /", "ok", ("51.51", "-0.13", "GB")),
         ]),
     ));
     app

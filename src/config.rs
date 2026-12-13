@@ -27,6 +27,9 @@ pub const ENVS: [Env; 2] = [
     },
 ];
 
+/// Where the visitor map's lines meet (latitude, longitude): Warsaw, home of the site.
+pub const MAP_HOME: (f64, f64) = (52.23, 21.01);
+
 /// Preview pages deliberately point to the public site too.
 pub const SITE_ORIGIN: &str = ENVS[0].url;
 pub const HOME_TITLE: &str = "Damian Zawadzki — Full-stack Dev.";

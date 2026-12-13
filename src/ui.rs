@@ -7,17 +7,19 @@ use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::canvas::{Canvas, Line as CanvasLine, Map, MapResolution};
 use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline,
-    SparklineBar, Table, Wrap,
+    Axis, Block, BorderType, Cell, Chart, Clear, Dataset, GraphType, Padding, Paragraph, Row,
+    Sparkline, SparklineBar, Table, Wrap,
 };
 
 use crate::app::{App, Tab};
 use crate::cf::{Cloud, EnvStats};
 use crate::config::{
     CHECKS, CPU_P99_SCALE_MS, CPU_SCALE_MS, ENVS, INCLUDED_D1_STORAGE_BYTES, KEYCHAIN_SERVICE,
-    LOG_LIMIT, PROBE_STEPS,
+    LOG_LIMIT, MAP_HOME, PROBE_STEPS,
 };
 use crate::health::Cache;
 use crate::logo::Part;
@@ -1338,45 +1340,53 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
     let [bars_area, scale] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(6)])
         .spacing(1)
         .areas(chart_area);
-    // One slot per hour, sharing the width, so the bars reach the scale whatever the width.
-    let slots = Layout::horizontal(vec![Constraint::Fill(1); stats.hourly.len()])
-        .spacing(1)
-        .split(bars_area);
-
     let top = stats.hourly.iter().map(|&(r, _)| r).fold(1.0, f64::max);
-    // Bars coloured by height, red where more than the error share of the hour failed, like a CPU meter.
-    for (&(requests, errors), slot) in stats.hourly.iter().zip(slots.iter()) {
-        let share = requests / top;
-        let color = match () {
-            _ if requests > 0.0 && errors / requests > crate::config::thresholds().error_share => {
-                RED
-            }
-            _ if share > 0.75 => MAUVE,
-            _ if share > 0.4 => LAVENDER,
-            _ => BLUE,
-        };
-        frame.render_widget(
-            BarChart::default()
-                .data(BarGroup::new([Bar::new(requests as u64)
-                    .style(Style::new().fg(color))
-                    .text_value(String::new())]))
-                .bar_width(slot.width.max(1))
-                .max(top as u64),
-            *slot,
-        );
-    }
+    let last = stats.hourly.len().saturating_sub(1).max(1) as f64;
+    let series = |pick: fn(&(f64, f64)) -> f64| -> Vec<(f64, f64)> {
+        let hourly = stats.hourly.iter();
+        hourly
+            .enumerate()
+            .map(|(i, h)| (i as f64, pick(h)))
+            .collect()
+    };
+    let (requests, errors) = (series(|h| h.0), series(|h| h.1));
+    // Braille lines: requests, and errors in red under them.
+    frame.render_widget(
+        Chart::new(vec![
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::new().fg(BLUE))
+                .data(&requests),
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::new().fg(RED))
+                .data(&errors),
+        ])
+        .x_axis(Axis::default().bounds([0.0, last]))
+        .y_axis(Axis::default().bounds([0.0, top])),
+        bars_area,
+    );
     if let Some(start) = stats.chart_start {
         for deployment in &stats.deployments {
-            if deployment.when < start {
+            if deployment.when < start || bars_area.width == 0 {
                 continue;
             }
-            let hour = (deployment.when - start).num_hours() as usize;
-            if let Some(slot) = slots.get(hour).filter(|s| s.width > 0) {
-                frame.render_widget(
-                    Line::from("◆").fg(PEACH).centered(),
-                    Rect { height: 1, ..*slot },
-                );
+            let hour = (deployment.when - start).num_hours() as f64;
+            if hour > last {
+                continue;
             }
+            let x = bars_area.x + (hour / last * f64::from(bars_area.width - 1)).round() as u16;
+            frame.render_widget(
+                Line::from("◆").fg(PEACH),
+                Rect {
+                    x,
+                    width: 1,
+                    height: 1,
+                    ..bars_area
+                },
+            );
         }
     }
     let marks = Layout::horizontal([Constraint::Fill(1); 3]).split(Rect {
@@ -2037,6 +2047,14 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         block
             .title_bottom(Line::from(muted(format!(" {}/{count} ", selected + 1))).right_aligned()),
     );
+    // The map wants about four columns per row to keep the world's shape; it leaves Details at least half.
+    let map_width = Some((detail.height * 4).min(detail.width / 2)).filter(|&w| w >= 30);
+    let map_width = map_width.unwrap_or(0);
+    let [detail, map] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(map_width)]).areas(detail);
+    if map_width > 0 {
+        draw_visitor_map(frame, &events, selected, map);
+    }
     frame.render_stateful_widget(table, list, &mut app.log_table);
 
     let detail_block = panel("Details", "›").padding(Padding::horizontal(1));
@@ -2047,6 +2065,65 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
             .wrap(Wrap { trim: false }),
         inner,
     );
+}
+
+/// Where the listed requests came from: a line from each visitor to the site, the selected one bright.
+fn draw_visitor_map(
+    frame: &mut Frame,
+    events: &[&crate::cf::LogEvent],
+    selected: usize,
+    area: Rect,
+) {
+    let mut countries: Vec<(&str, usize)> = Vec::new();
+    for (_, _, country) in events.iter().filter_map(|e| e.place()) {
+        match countries.iter_mut().find(|(c, _)| *c == country) {
+            Some((_, n)) => *n += 1,
+            None => countries.push((country, 1)),
+        }
+    }
+    countries.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let top: Vec<String> = countries
+        .iter()
+        .take(3)
+        .map(|(c, n)| format!("{c} {n}"))
+        .collect();
+    let title = if top.is_empty() {
+        "Visitors".into()
+    } else {
+        format!("Visitors · {}", top.join(" · "))
+    };
+    let pick = events.get(selected).and_then(|e| e.place());
+    let (home_lat, home_lon) = MAP_HOME;
+    let canvas = Canvas::default()
+        .block(panel(
+            &fit(&title, (area.width as usize).saturating_sub(6)),
+            "◍",
+        ))
+        .marker(Marker::Braille)
+        .x_bounds([-180.0, 180.0])
+        .y_bounds([-90.0, 90.0])
+        .paint(|ctx| {
+            ctx.draw(&Map {
+                color: SURFACE,
+                resolution: MapResolution::High,
+            });
+            ctx.layer();
+            // shortcut: straight lines on the flat map, not great circles; fine at this size.
+            for (lat, lon, _) in events.iter().filter_map(|e| e.place()) {
+                ctx.draw(&CanvasLine::new(lon, lat, home_lon, home_lat, BLUE));
+            }
+            if let Some((lat, lon, _)) = pick {
+                ctx.layer();
+                ctx.draw(&CanvasLine::new(lon, lat, home_lon, home_lat, PEACH));
+                ctx.print(lon, lat, Span::styled("●", Style::new().fg(PEACH)));
+            }
+            ctx.print(
+                home_lon,
+                home_lat,
+                Span::styled("◆", Style::new().fg(MAUVE)),
+            );
+        });
+    frame.render_widget(canvas, area);
 }
 
 fn draw_help(frame: &mut Frame, app: &mut App) {

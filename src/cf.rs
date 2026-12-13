@@ -154,6 +154,20 @@ pub struct LogEvent {
     pub raw: Value,
 }
 
+impl LogEvent {
+    /// Where the visitor was, from Cloudflare's request.cf: (latitude, longitude, country).
+    pub fn place(&self) -> Option<(f64, f64, &str)> {
+        let cf = &self.raw["$workers"]["event"]["request"]["cf"];
+        // Workers Logs sends the coordinates as strings.
+        let num = |v: &Value| v.as_f64().or_else(|| v.as_str()?.parse().ok());
+        Some((
+            num(&cf["latitude"])?,
+            num(&cf["longitude"])?,
+            cf["country"].as_str().unwrap_or("??"),
+        ))
+    }
+}
+
 fn parse_deployments(result: &Value) -> Result<Vec<Deploy>> {
     let mut list = Vec::new();
     for row in result["deployments"]
@@ -683,6 +697,15 @@ impl From<&Value> for LogEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_visitor_place_from_string_coordinates() {
+        let event =
+            |cf: Value| LogEvent::from(&json!({"$workers":{"event":{"request":{"cf":cf}}}}));
+        let place = event(json!({"latitude":"52.15","longitude":"21.0","country":"PL"}));
+        assert_eq!(place.place(), Some((52.15, 21.0, "PL")));
+        assert_eq!(event(json!({"country":"PL"})).place(), None);
+    }
 
     #[test]
     fn distinguishes_missing_totals_from_zero_and_converts_cpu() {

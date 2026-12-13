@@ -11,29 +11,61 @@ use std::io::{self, Write};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-/// Whether this terminal shows Kitty graphics. `ZAWS_GRAPHICS=kitty` or `off` overrides the guess.
+/// Whether this terminal shows Kitty graphics. `ZAWS_GRAPHICS=kitty` or `off` overrides the check.
 pub fn detect() -> bool {
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
-    match var("ZAWS_GRAPHICS").as_str() {
-        "kitty" => return true,
-        "off" => return false,
-        _ => {}
+    match std::env::var("ZAWS_GRAPHICS").as_deref() {
+        Ok("kitty") => true,
+        Ok("off") => false,
+        _ => query().unwrap_or(false),
     }
-    // tmux drops the protocol unless passthrough is set up.
-    if !var("TMUX").is_empty() {
-        return false;
+}
+
+/// Asks the terminal itself, as the protocol's docs advise: a 1×1 graphics query, then a
+/// device-attributes request every terminal answers. A graphics reply first means images work,
+/// whatever the terminal is called and whichever multiplexer sits in between.
+fn query() -> io::Result<bool> {
+    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    use std::io::{IsTerminal, Read};
+    if !io::stdout().is_terminal() {
+        return Ok(false);
     }
-    let program = var("TERM_PROGRAM").to_lowercase();
-    var("TERM").contains("kitty")
-        || program == "ghostty"
-        || program == "wezterm"
-        || [
-            "KITTY_WINDOW_ID",
-            "GHOSTTY_RESOURCES_DIR",
-            "KONSOLE_VERSION",
-        ]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some())
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")?;
+    let mut reader = tty.try_clone()?;
+    enable_raw_mode()?;
+    tty.write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")?;
+    tty.flush()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // shortcut: a terminal that never answers device attributes leaves this thread reading the tty
+    // and swallowing a keypress or two; every terminal we know answers. Use a poll(2) read if not.
+    std::thread::spawn(move || {
+        let (mut seen, mut chunk) = (Vec::new(), [0u8; 256]);
+        while let Ok(n @ 1..) = reader.read(&mut chunk) {
+            seen.extend_from_slice(&chunk[..n]);
+            if answered(&seen) {
+                break;
+            }
+        }
+        let _ = tx.send(seen);
+    });
+    let seen = rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .unwrap_or_default();
+    disable_raw_mode()?;
+    Ok(supports(&seen))
+}
+
+/// The device-attributes reply, `ESC [ ? … c`, has arrived.
+fn answered(seen: &[u8]) -> bool {
+    seen.windows(3)
+        .position(|w| w == b"\x1b[?")
+        .is_some_and(|start| seen[start..].contains(&b'c'))
+}
+
+fn supports(seen: &[u8]) -> bool {
+    seen.windows(9).any(|w| w == b"_Gi=31;OK")
 }
 
 struct Wanted {
@@ -430,6 +462,15 @@ mod tests {
         p.blend(0, 0, [0, 0, 200], 1.0);
         assert_eq!(&p.rgba[0..4], &[0, 0, 200, 255]);
         assert_eq!(&p.rgba[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn reads_the_terminals_answers() {
+        let yes = b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22;52c";
+        assert!(answered(yes) && supports(yes));
+        let no = b"\x1b[?1;2c";
+        assert!(answered(no) && !supports(no));
+        assert!(!answered(b"\x1b_Gi=31;OK\x1b\\"));
     }
 
     #[test]

@@ -269,6 +269,15 @@ pub fn doctor() -> i32 {
         };
         println!("{mark} {what:<24} {detail}");
     };
+    line(
+        None,
+        "Terminal graphics",
+        if crate::kitty::detect() {
+            "Kitty graphics: the map and Traffic chart draw in pixels"
+        } else {
+            "braille: no Kitty graphics reply (ZAWS_GRAPHICS=kitty forces pixels)"
+        },
+    );
     match config::token() {
         None => line(
             Some(false),

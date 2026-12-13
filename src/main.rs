@@ -16,6 +16,7 @@ mod deployment;
 mod export;
 mod health;
 mod history;
+mod kitty;
 mod logo;
 mod palette;
 mod performance;
@@ -275,6 +276,9 @@ fn dashboard(demo: bool) -> Result<()> {
     // In the demo nothing listens: `r` does nothing.
     let refresh = [prod_go, staging_go, cloud_go, logs_go];
     let started = Instant::now();
+    if kitty::detect() {
+        kitty::enable();
+    }
     ratatui::run(|terminal| -> Result<()> {
         while !app.quit {
             while let Ok(msg) = rx.try_recv() {
@@ -313,6 +317,7 @@ fn dashboard(demo: bool) -> Result<()> {
                 app.notice = Some(("Cloudflare unavailable".into(), app.tick));
             }
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            kitty::flush(terminal.backend_mut())?;
             // About ten frames a second keeps the animations smooth and the CPU idle.
             if event::poll(Duration::from_millis(100))?
                 && let Event::Key(key) = event::read()?
@@ -323,6 +328,7 @@ fn dashboard(demo: bool) -> Result<()> {
             // 100 ms per tick whatever the key presses, so animations and notices keep their pace.
             app.tick = (started.elapsed().as_millis() / 100) as u64;
         }
+        kitty::clear(terminal.backend_mut())?;
         Ok(())
     })
 }

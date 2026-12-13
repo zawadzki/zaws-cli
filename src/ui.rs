@@ -2,6 +2,7 @@
 
 mod queries;
 mod routes;
+mod visitors;
 
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -41,6 +42,10 @@ const MAROON: Color = Color::Rgb(235, 160, 172);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // Kitty images sit above text: popups get the text versions underneath them.
+    crate::kitty::begin_frame(
+        app.palette.is_some() || app.help || app.export.is_some() || app.confirm_quit,
+    );
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Fill(1),
@@ -1350,24 +1355,29 @@ fn draw_traffic(frame: &mut Frame, app: &App, stats: Option<&EnvStats>, area: Re
             .collect()
     };
     let (requests, errors) = (series(|h| h.0), series(|h| h.1));
-    // Braille lines: requests, and errors in red under them.
-    frame.render_widget(
-        Chart::new(vec![
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(Style::new().fg(BLUE))
-                .data(&requests),
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(Style::new().fg(RED))
-                .data(&errors),
-        ])
-        .x_axis(Axis::default().bounds([0.0, last]))
-        .y_axis(Axis::default().bounds([0.0, top])),
-        bars_area,
-    );
+    let pixels = crate::kitty::paint(2, bars_area, |px| {
+        traffic_pixels(px, stats, top, last);
+    });
+    // Braille lines without Kitty graphics: requests, and errors in red under them.
+    if !pixels {
+        frame.render_widget(
+            Chart::new(vec![
+                Dataset::default()
+                    .marker(Marker::Braille)
+                    .graph_type(GraphType::Line)
+                    .style(Style::new().fg(BLUE))
+                    .data(&requests),
+                Dataset::default()
+                    .marker(Marker::Braille)
+                    .graph_type(GraphType::Line)
+                    .style(Style::new().fg(RED))
+                    .data(&errors),
+            ])
+            .x_axis(Axis::default().bounds([0.0, last]))
+            .y_axis(Axis::default().bounds([0.0, top])),
+            bars_area,
+        );
+    }
     if let Some(start) = stats.chart_start {
         for deployment in &stats.deployments {
             if deployment.when < start || bars_area.width == 0 {
@@ -1973,6 +1983,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
         app.env_name()
     );
     let mut block = panel(&fit(&title, (area.width as usize).saturating_sub(6)), "≡");
+    let tick = app.tick;
     let events = app.visible_logs();
     let count = events.len();
     let error = match &app.history {
@@ -2053,7 +2064,7 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     let [detail, map] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(map_width)]).areas(detail);
     if map_width > 0 {
-        draw_visitor_map(frame, &events, selected, map);
+        visitors::draw(frame, &events, selected, tick, map);
     }
     frame.render_stateful_widget(table, list, &mut app.log_table);
 
@@ -2067,63 +2078,52 @@ fn draw_logs(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-/// Where the listed requests came from: a line from each visitor to the site, the selected one bright.
-fn draw_visitor_map(
-    frame: &mut Frame,
-    events: &[&crate::cf::LogEvent],
-    selected: usize,
-    area: Rect,
-) {
-    let mut countries: Vec<(&str, usize)> = Vec::new();
-    for (_, _, country) in events.iter().filter_map(|e| e.place()) {
-        match countries.iter_mut().find(|(c, _)| *c == country) {
-            Some((_, n)) => *n += 1,
-            None => countries.push((country, 1)),
+/// Traffic in pixels: smooth lines over a fading fill, requests in blue and errors in red, a
+/// dotted average, dashed deploys and a dot on the latest hour.
+fn traffic_pixels(px: &mut crate::kitty::Pixels, stats: &EnvStats, top: f64, last: f64) {
+    use crate::kitty::{rgb, smooth};
+    let (h, s) = (px.h as f64 - 1.0, px.s);
+    // Inset so the latest hour's dot isn't cut by the right edge.
+    let w = px.w as f64 - 1.0 - 5.0 * s;
+    // A little headroom so the peak's line isn't cut by the top edge.
+    let y = |v: f64| h - v / top * (h - 3.0 * s);
+    for n in 0..=2 {
+        px.guide(h * f64::from(n) / 2.0, rgb(OVERLAY), 0.35);
+    }
+    if let Some(start) = stats.chart_start {
+        for d in stats.deployments.iter().filter(|d| d.when >= start) {
+            let hour = (d.when - start).num_hours() as f64;
+            if hour <= last {
+                px.vguide(hour / last * w, rgb(PEACH), 0.6);
+            }
         }
     }
-    countries.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
-    let top: Vec<String> = countries
-        .iter()
-        .take(3)
-        .map(|(c, n)| format!("{c} {n}"))
-        .collect();
-    let title = if top.is_empty() {
-        "Visitors".into()
-    } else {
-        format!("Visitors · {}", top.join(" · "))
-    };
-    let pick = events.get(selected).and_then(|e| e.place());
-    let (home_lat, home_lon) = MAP_HOME;
-    let canvas = Canvas::default()
-        .block(panel(
-            &fit(&title, (area.width as usize).saturating_sub(6)),
-            "◍",
-        ))
-        .marker(Marker::Braille)
-        .x_bounds([-180.0, 180.0])
-        .y_bounds([-90.0, 90.0])
-        .paint(|ctx| {
-            ctx.draw(&Map {
-                color: SURFACE,
-                resolution: MapResolution::High,
-            });
-            ctx.layer();
-            // shortcut: straight lines on the flat map, not great circles; fine at this size.
-            for (lat, lon, _) in events.iter().filter_map(|e| e.place()) {
-                ctx.draw(&CanvasLine::new(lon, lat, home_lon, home_lat, BLUE));
-            }
-            if let Some((lat, lon, _)) = pick {
-                ctx.layer();
-                ctx.draw(&CanvasLine::new(lon, lat, home_lon, home_lat, PEACH));
-                ctx.print(lon, lat, Span::styled("●", Style::new().fg(PEACH)));
-            }
-            ctx.print(
-                home_lon,
-                home_lat,
-                Span::styled("◆", Style::new().fg(MAUVE)),
-            );
-        });
-    frame.render_widget(canvas, area);
+    let n = stats.hourly.len();
+    let average = stats.hourly.iter().map(|h| h.0).sum::<f64>() / n.max(1) as f64;
+    px.guide(y(average), rgb(BLUE), 0.5);
+    for (pick, color, fill) in [(0, BLUE, 0.32), (1, RED, 0.28)] {
+        let points: Vec<(f64, f64)> = stats
+            .hourly
+            .iter()
+            .enumerate()
+            .map(|(i, &(r, e))| (i as f64 / last * w, y(if pick == 0 { r } else { e })))
+            .collect();
+        // Catmull-Rom can overshoot; keep the line inside the chart.
+        let curve: Vec<(f64, f64)> = smooth(&points, 12)
+            .into_iter()
+            .map(|(x, v)| (x, v.clamp(0.0, h)))
+            .collect();
+        if pick == 1 && stats.hourly.iter().all(|h| h.1 == 0.0) {
+            continue;
+        }
+        px.fill_under(&curve, h + 1.0, rgb(color), fill);
+        px.stroke(&curve, 5.0 * s, rgb(color), 0.12);
+        px.stroke(&curve, 1.8 * s, rgb(color), 1.0);
+        if let Some(&(x, v)) = points.last() {
+            px.dot(x, v, 5.0 * s, rgb(color), 0.25);
+            px.dot(x, v, 2.2 * s, rgb(TEXT), 1.0);
+        }
+    }
 }
 
 fn draw_help(frame: &mut Frame, app: &mut App) {

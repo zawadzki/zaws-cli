@@ -127,7 +127,9 @@ impl Logo {
                 (0..width)
                     .map(|cx| {
                         let samples: Vec<(f32, Part)> = (0..SUB * SUB)
-                            .filter_map(|k| hits[(cy * SUB + k / SUB) * w + cx * SUB + k % SUB])
+                            .filter_map(|k| {
+                                nearest(hits[(cy * SUB + k / SUB) * w + cx * SUB + k % SUB])
+                            })
                             .collect();
                         let (coverage, shade, part) = blend(&samples, SUB * SUB)?;
                         let level = shade * (0.45 + 0.55 * coverage);
@@ -140,28 +142,56 @@ impl Logo {
             .collect()
     }
 
-    /// Frame `tick` as `width` × `height` pixels, each (coverage 0–1, shade 0–1, part), from 2×2
-    /// samples a pixel so the edges are smooth.
-    pub fn pixels(&self, tick: u64, width: usize, height: usize) -> Vec<Option<(f32, f32, Part)>> {
+    /// Frame `tick` as `width` × `height` straight RGBA pixels (0–1), glitched like the portfolio's
+    /// logo (src/effects/scene.ts there): see-through border glass over the Z, then split colours,
+    /// the odd jumping line, scanlines and grain. `s` is pixels per CSS pixel of the site's sizes.
+    pub fn glitched(
+        &self,
+        tick: u64,
+        (width, height): (usize, usize),
+        (z, border): ([f32; 3], [f32; 3]),
+        s: f32,
+    ) -> Vec<[f32; 4]> {
+        // 2×2 samples a pixel for smooth edges, averaged premultiplied.
         let w = width * 2;
         let hits = self.raster(tick, w, height * 2, 1.0);
-        (0..width * height)
+        let glass = |color: [f32; 3], shade: f32| {
+            color.map(|c| c * (GLASS_FLOOR + (1.0 - GLASS_FLOOR) * shade))
+        };
+        let sample = |layers: Layers| -> [f32; 4] {
+            let [b, zl] = layers;
+            let over = |top: [f32; 3], a: f32, under: [f32; 3]| {
+                [0, 1, 2].map(|i| top[i] * a + under[i] * (1.0 - a))
+            };
+            let (rgb, a) = match (b, zl) {
+                (None, None) => return [0.0; 4],
+                (None, Some((_, zs))) => (glass(z, zs), 1.0),
+                (Some((_, bs)), None) => (glass(border, bs), BORDER_OPACITY),
+                (Some((bd, bs)), Some((zd, zs))) if bd > zd => {
+                    (over(glass(border, bs), BORDER_OPACITY, glass(z, zs)), 1.0)
+                }
+                (_, Some((_, zs))) => (glass(z, zs), 1.0),
+            };
+            [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]
+        };
+        let base: Vec<[f32; 4]> = (0..width * height)
             .map(|i| {
                 let (x, y) = (i % width * 2, i / width * 2);
-                let samples: Vec<(f32, Part)> = [(0, 0), (1, 0), (0, 1), (1, 1)]
-                    .iter()
-                    .filter_map(|(dx, dy)| hits[(y + dy) * w + x + dx])
-                    .collect();
-                blend(&samples, 4)
+                let mut sum = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let c = sample(hits[(y + dy) * w + x + dx]);
+                    (0..4).for_each(|k| sum[k] += c[k] / 4.0);
+                }
+                sum
             })
-            .collect()
+            .collect();
+        glitch(&base, width, height, tick as f32 * 0.1, s)
     }
 
-    /// The nearest surface's shade and part at each of `w` × `h` sample points; `stretch` widens
-    /// x for grids whose cells aren't square.
-    fn raster(&self, tick: u64, w: usize, h: usize, stretch: f32) -> Vec<Option<(f32, Part)>> {
-        let mut hits: Vec<Option<(f32, Part)>> = vec![None; w * h];
-        let mut depth = vec![f32::MIN; w * h];
+    /// Each part's nearest surface (depth, shade) at each of `w` × `h` sample points; `stretch`
+    /// widens x for grids whose cells aren't square.
+    fn raster(&self, tick: u64, w: usize, h: usize, stretch: f32) -> Vec<Layers> {
+        let mut hits: Vec<Layers> = vec![[None; 2]; w * h];
         let t = tick as f32;
         let (spin, tumble, tilt) = (t * 0.05, t * 0.07, 0.25);
         // The border is 3.7 units across; this leaves a small margin around it.
@@ -223,10 +253,9 @@ impl Logo {
                             continue;
                         }
                         let z = k[0] * s[0][2] + k[1] * s[1][2] + k[2] * s[2][2];
-                        let i = y * w + x;
-                        if z > depth[i] {
-                            depth[i] = z;
-                            hits[i] = Some((shade, part));
+                        let slot = &mut hits[y * w + x][part as usize];
+                        if slot.is_none_or(|(d, _)| z > d) {
+                            *slot = Some((z, shade));
                         }
                     }
                 }
@@ -234,6 +263,74 @@ impl Logo {
         }
         hits
     }
+}
+
+/// The border's and the Z's nearest surface at a sample point, as (depth, shade); nearer is larger.
+type Layers = [Option<(f32, f32)>; 2];
+
+/// The surface in front, as (shade, part).
+fn nearest([border, z]: Layers) -> Option<(f32, Part)> {
+    match (border, z) {
+        (Some((bd, bs)), Some((zd, _))) if bd > zd => Some((bs, Part::Border)),
+        (_, Some((_, zs))) => Some((zs, Part::Z)),
+        (Some((_, bs)), None) => Some((bs, Part::Border)),
+        (None, None) => None,
+    }
+}
+
+/// The site's glass: the border is this opaque, so the Z shows through it.
+const BORDER_OPACITY: f32 = 0.85;
+/// Turned away from the light, the glass still glows at this share of its colour.
+const GLASS_FLOOR: f32 = 0.5;
+
+/// The site's shader: `fract(sin(dot(p, (12.9898, 78.233))) * 43758.5453)`.
+fn random(x: f32, y: f32) -> f32 {
+    let v = ((f64::from(x) * 12.9898 + f64::from(y) * 78.233).sin() * 43758.5453).fract();
+    v.rem_euclid(1.0) as f32
+}
+
+/// The portfolio's glitch pass over premultiplied pixels, returning straight RGBA: a 4-pixel band
+/// jumps up to 10 sideways now and then, red and blue split 2.5 to either side, and scanlines and
+/// grain run over the logo only. Lengths are the site's CSS pixels, times `s`.
+fn glitch(base: &[[f32; 4]], w: usize, h: usize, time: f32, s: f32) -> Vec<[f32; 4]> {
+    let at = |x: f32, y: usize, k: usize| -> f32 {
+        let x = x.round();
+        if x < 0.0 || x >= w as f32 {
+            return 0.0;
+        }
+        base[y * w + x as usize][k]
+    };
+    let chroma = 2.5 * s;
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, i / w);
+            let band = (y as f32 / (4.0 * s)).floor();
+            let jumps = random(band, time) > 0.995;
+            let shift = if jumps {
+                (random(time * 2.0, y as f32 / h as f32) - 0.5) * 20.0 * s
+            } else {
+                0.0
+            };
+            let x = x + shift;
+            // Each channel from its own place; the alpha of whichever is there.
+            let (r, g, b) = (at(x + chroma, y, 0), at(x, y, 1), at(x - chroma, y, 2));
+            let a = [at(x + chroma, y, 3), at(x, y, 3), at(x - chroma, y, 3)]
+                .into_iter()
+                .fold(0.0, f32::max);
+            if a <= 0.0 {
+                return [0.0; 4];
+            }
+            let css_y = y as f32 / s;
+            let scan = (css_y * 2.0 + time * 3.0).sin() * 0.04;
+            let noise = (random(
+                (i % w) as f32 / w as f32 * 200.0,
+                y as f32 / h as f32 * 400.0 + time,
+            ) - 0.5)
+                * 0.07;
+            let lift = (scan + noise) * a;
+            [r / a + lift, g / a + lift, b / a + lift, a].map(|c| c.clamp(0.0, 1.0))
+        })
+        .collect()
 }
 
 /// Samples of one cell or pixel as (coverage, average shade, the part most of them show).
@@ -286,12 +383,29 @@ mod tests {
     }
 
     #[test]
-    fn the_pixel_logo_covers_the_middle_and_not_the_corners() {
-        let pixels = Logo::new().unwrap().pixels(0, 120, 120);
-        assert!(pixels[0].is_none() && pixels[120 * 120 - 1].is_none());
-        let drawn = pixels.iter().flatten().count();
+    fn the_pixel_logo_is_glass_in_the_middle_and_clear_at_the_corners() {
+        let (z, border) = ([0.8, 0.6, 1.0], [0.5, 0.7, 1.0]);
+        let pixels = Logo::new()
+            .unwrap()
+            .glitched(0, (120, 120), (z, border), 1.0);
+        assert_eq!(pixels[0][3], 0.0);
+        assert_eq!(pixels[120 * 120 - 1][3], 0.0);
+        let drawn = pixels.iter().filter(|p| p[3] > 0.0).count();
         assert!(drawn > 1000, "{drawn}");
-        assert!(pixels.iter().flatten().any(|p| p.2 == Part::Border));
-        assert!(pixels.iter().flatten().any(|p| p.2 == Part::Z));
+        // The see-through border alone is 85% opaque.
+        assert!(pixels.iter().any(|p| (p[3] - BORDER_OPACITY).abs() < 0.01));
+        assert!(pixels.iter().any(|p| p[3] == 1.0));
+    }
+
+    #[test]
+    fn the_glitch_splits_colours_sideways() {
+        // One opaque white pixel in a row: red shows to its left, blue to its right.
+        let mut base = vec![[0.0; 4]; 9];
+        base[4] = [1.0; 4];
+        let out = glitch(&base, 9, 1, 0.0, 0.4);
+        assert!(out[4][3] > 0.0);
+        let (left, right) = (out[3], out[5]);
+        assert!(left[0] > 0.9 && left[2] < 0.1, "{left:?}");
+        assert!(right[2] > 0.9 && right[0] < 0.1, "{right:?}");
     }
 }

@@ -719,13 +719,12 @@ fn render_logo(frame: &mut Frame, app: &App, area: Rect, (z, border): (Color, Co
         other => other,
     };
     let painted = crate::kitty::paint(3, area, |px| {
-        let (w, h) = (px.w, px.h);
-        for (i, p) in logo.pixels(app.tick, w, h).into_iter().enumerate() {
-            if let Some((coverage, shade, part)) = p {
-                let base = if part == Part::Z { z } else { border };
-                let color = crate::kitty::rgb(dim(base, shade));
-                px.blend((i % w) as i64, (i / w) as i64, color, f64::from(coverage));
-            }
+        let unit = |c: Color| crate::kitty::rgb(c).map(|v| f32::from(v) / 255.0);
+        let w = px.w;
+        let frame = logo.glitched(app.tick, (w, px.h), (unit(z), unit(border)), px.s as f32);
+        for (i, [r, g, b, a]) in frame.into_iter().enumerate() {
+            let color = [r, g, b].map(|c| (c * 255.0).round() as u8);
+            px.blend((i % w) as i64, (i / w) as i64, color, f64::from(a));
         }
     });
     if painted {
